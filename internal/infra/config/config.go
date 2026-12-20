@@ -294,11 +294,11 @@ func validateHTTPSource(src *SourceConfig) error {
 		return fmt.Errorf("url %q must use http or https", src.URL)
 	}
 	switch src.Format {
-	case "simple":
+	case "simple", "bandage-v0":
 	case "":
 		return fmt.Errorf("format is required")
 	default:
-		return fmt.Errorf("unsupported format %q (only simple is supported)", src.Format)
+		return fmt.Errorf("unsupported format %q (only simple and bandage-v0 are supported)", src.Format)
 	}
 	if len(src.Entries) != 0 {
 		return fmt.Errorf("http source forbids entries")

@@ -207,6 +207,12 @@ func (s *HTTPSource) parse(body []byte) (Result, error) {
 			return result, fmt.Errorf("source %q: %w", s.name, err)
 		}
 		return result, nil
+	case "bandage-v0":
+		result, err := parseBandage(body, s.policy)
+		if err != nil {
+			return result, fmt.Errorf("source %q: %w", s.name, err)
+		}
+		return result, nil
 	default:
 		return Result{}, fmt.Errorf("source %q: unsupported format %q", s.name, s.format)
 	}
