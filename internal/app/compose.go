@@ -34,7 +34,7 @@ func newHandlerWithStore(ctx context.Context, cfg *config.Config, logger zerolog
 }
 
 func newHandlerWithStoreAndRegistry(ctx context.Context, cfg *config.Config, logger zerolog.Logger, registry *metrics.Registry) (stdhttp.Handler, *store.Store, error) {
-	observer := newLogObserver(logger)
+	observer := newFanoutObserver(newLogObserver(logger))
 	sources, initialRules, err := buildSources(cfg, logger, observer)
 	if err != nil {
 		return nil, nil, err
@@ -49,6 +49,9 @@ func newHandlerWithStoreAndRegistry(ctx context.Context, cfg *config.Config, log
 	}
 	ruleset := acl.NewRuleset(initialRules, whitelist, cfg.Server.MaxRejectReasonBytes)
 	st := store.New(ruleset)
+	observer.add(newRefreshMetricsObserver(registry, configuredHTTPSources(cfg), func() *acl.Ruleset {
+		return st.Load()
+	}))
 	authz := authorize.New(st)
 	handler := infrahttp.NewHandler(authz, newAuthObserver(registry, logger))
 	refreshSvc := refresh.New(st, refresh.Config{
@@ -61,6 +64,16 @@ func newHandlerWithStoreAndRegistry(ctx context.Context, cfg *config.Config, log
 	go refreshSvc.Run(ctx)
 	logger.Debug().Int("rules", len(initialRules)).Msg("initialized ruleset")
 	return handler, st, nil
+}
+
+func configuredHTTPSources(cfg *config.Config) []string {
+	names := make([]string, 0)
+	for i := range cfg.Sources {
+		if cfg.Sources[i].Type == "http" {
+			names = append(names, cfg.Sources[i].Name)
+		}
+	}
+	return names
 }
 
 func buildSources(cfg *config.Config, logger zerolog.Logger, observer refresh.Observer) ([]refresh.Source, []acl.Rule, error) {
