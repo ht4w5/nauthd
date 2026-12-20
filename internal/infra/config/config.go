@@ -4,8 +4,11 @@ package config
 import (
 	"fmt"
 	"io"
+	"net"
+	"net/netip"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -135,6 +138,11 @@ func (c *Config) Validate() error {
 	if strings.TrimSpace(c.Server.Listen) == "" {
 		return fmt.Errorf("server.listen must not be empty")
 	}
+	if strings.TrimSpace(c.Admin.Listen) != "" {
+		if err := validateAdminListen(c.Admin.Listen); err != nil {
+			return fmt.Errorf("admin.listen %q: %w", c.Admin.Listen, err)
+		}
+	}
 	if c.Server.MaxRejectReasonBytes < acl.MaxReasonBytes {
 		return fmt.Errorf(
 			"server.max_reject_reason_bytes must be at least %d (maximum Reason size)",
@@ -211,6 +219,64 @@ func (c *Config) EffectiveRetries(src *SourceConfig) int {
 		return *src.Retries
 	}
 	return c.Refresh.HTTP.Retries
+}
+
+func validateAdminListen(raw string) error {
+	if strings.ContainsAny(raw, " \t\r\n") {
+		return fmt.Errorf("must not contain whitespace")
+	}
+	host, port, err := net.SplitHostPort(raw)
+	if err != nil {
+		return fmt.Errorf("must be a host:port listen address: %w", err)
+	}
+	if port == "" {
+		return fmt.Errorf("port must not be empty")
+	}
+	for _, r := range port {
+		if r < '0' || r > '9' {
+			return fmt.Errorf("port %q must be numeric", port)
+		}
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 0 || n > 65535 {
+		return fmt.Errorf("port %q must be between 0 and 65535", port)
+	}
+	if host == "" {
+		return nil
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return nil
+	}
+	if !validListenHostname(host) {
+		return fmt.Errorf("host %q must be an IP address or hostname", host)
+	}
+	return nil
+}
+
+func validListenHostname(host string) bool {
+	if len(host) == 0 || len(host) > 253 {
+		return false
+	}
+	host = strings.TrimSuffix(host, ".")
+	if host == "" {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			ch := label[i]
+			if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') {
+				continue
+			}
+			if ch == '-' && i != 0 && i != len(label)-1 {
+				continue
+			}
+			return false
+		}
+	}
+	return true
 }
 
 func validateSource(src *SourceConfig) error {

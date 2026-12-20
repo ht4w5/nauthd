@@ -85,21 +85,21 @@ func newRulesetResponse(ruleset *acl.Ruleset) rulesetResponse {
 		MaxRejectReasonBytes: ruleset.MaxRejectReasonBytes(),
 	}
 	for _, rule := range rules {
-		entry := ruleResponse{
+		dumpRule := ruleResponse{
 			Reasons: make([]string, len(rule.Reasons)),
 		}
-		copy(entry.Reasons, rule.Reasons)
+		copy(dumpRule.Reasons, rule.Reasons)
 		switch rule.Kind {
 		case acl.KindCIDR:
-			entry.Kind = "cidr"
-			entry.Target = rule.Prefix.String()
+			dumpRule.Kind = "cidr"
+			dumpRule.Target = rule.Prefix.String()
 		case acl.KindUserAgent:
-			entry.Kind = "user_agent"
-			entry.Target = rule.UserAgent
+			dumpRule.Kind = "user_agent"
+			dumpRule.Target = rule.UserAgent
 		default:
 			continue
 		}
-		response.Rules = append(response.Rules, entry)
+		response.Rules = append(response.Rules, dumpRule)
 	}
 	for _, prefix := range whitelist {
 		response.Whitelist = append(response.Whitelist, prefix.String())

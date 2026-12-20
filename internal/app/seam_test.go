@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -56,6 +57,39 @@ func startSeamWithLogger(t *testing.T, cfg *config.Config, logger zerolog.Logger
 func startSeam(t *testing.T, cfg *config.Config) *httptest.Server {
 	t.Helper()
 	return startSeamWithLogger(t, cfg, zerolog.Nop())
+}
+
+func parsePrometheusSamples(body string) (map[string]float64, error) {
+	samples := make(map[string]float64)
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		idx := strings.LastIndexByte(line, ' ')
+		if idx < 0 {
+			continue
+		}
+		name := line[:idx]
+		value, err := strconv.ParseFloat(line[idx+1:], 64)
+		if err != nil {
+			if strings.HasPrefix(name, "nauthd_") {
+				return nil, fmt.Errorf("parse nauthd sample %q: %w", line, err)
+			}
+			continue
+		}
+		samples[name] = value
+	}
+	return samples, nil
+}
+
+func parsePrometheusText(t *testing.T, body string) map[string]float64 {
+	t.Helper()
+	samples, err := parsePrometheusSamples(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return samples
 }
 
 type syncBuffer struct {
@@ -503,7 +537,7 @@ func TestAdminBindFailureLogsErrorAndAuthKeepsServing(t *testing.T) {
 server:
   listen: "127.0.0.1:1"
 log:
-  level: error
+  level: info
   output: %q
 admin:
   listen: %q
@@ -530,6 +564,14 @@ sources:
 		if !strings.Contains(logs, want) {
 			t.Fatalf("log missing %q: %q", want, logs)
 		}
+	}
+	events := parseLogEvents(t, logs)
+	starts := findLogEvents(events, "starting nauthd")
+	if len(starts) != 1 {
+		t.Fatalf("starting nauthd events = %d, want 1; logs=%s", len(starts), logs)
+	}
+	if got := starts[0]["admin.listen"]; got != adminAddr {
+		t.Fatalf("startup summary admin.listen = %v, want configured %q; logs=%s", got, adminAddr, logs)
 	}
 }
 

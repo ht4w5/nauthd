@@ -16,11 +16,6 @@ var refreshDurationBuckets = []float64{
 	1, 2.5, 5, 10, 30, 60,
 }
 
-var sourceFetchDurationBuckets = []float64{
-	0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5,
-	1, 2.5, 5, 10, 30, 60,
-}
-
 // RefreshMetrics holds Refresh, active Ruleset, and per-HTTP-Source metrics.
 type RefreshMetrics struct {
 	success         *vmetrics.Counter
@@ -61,13 +56,13 @@ func (r *Registry) NewRefreshMetrics(httpSources []string, activeRuleset func() 
 		if activeRuleset == nil {
 			return 0
 		}
-		return float64(len(activeRuleset().Rules()))
+		return float64(activeRuleset().RuleCount())
 	})
 	r.set.NewGauge("nauthd_whitelist_entries", func() float64 {
 		if activeRuleset == nil {
 			return 0
 		}
-		return float64(len(activeRuleset().Whitelist()))
+		return float64(activeRuleset().WhitelistCount())
 	})
 	for _, name := range httpSources {
 		if _, dup := m.sources[name]; dup {
@@ -84,7 +79,7 @@ func newSourceMetrics(set *vmetrics.Set, source string) *SourceMetrics {
 		attempts: set.NewCounter("nauthd_source_fetch_attempts_total" + tag),
 		errors:   set.NewCounter("nauthd_source_fetch_errors_total" + tag),
 		retries:  set.NewCounter("nauthd_source_fetch_retries_total" + tag),
-		duration: set.NewPrometheusHistogramExt("nauthd_source_fetch_duration_seconds"+tag, sourceFetchDurationBuckets),
+		duration: set.NewPrometheusHistogramExt("nauthd_source_fetch_duration_seconds"+tag, refreshDurationBuckets),
 	}
 	set.NewGauge("nauthd_source_last_success_timestamp_seconds"+tag, func() float64 {
 		return float64(m.lastSuccessNano.Load()) / 1e9

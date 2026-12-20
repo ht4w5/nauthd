@@ -163,6 +163,47 @@ func TestDecodeOptionalAdminListener(t *testing.T) {
 	}
 }
 
+func TestDecodeAdminListenValidation(t *testing.T) {
+	valid := []string{
+		"127.0.0.1:9090",
+		":9090",
+		"localhost:9090",
+		"[::1]:9090",
+		"127.0.0.1:0",
+		"0.0.0.0:65535",
+	}
+	for _, addr := range valid {
+		t.Run("accept "+addr, func(t *testing.T) {
+			cfg := mustDecode(t, minimalValidConfig+"admin:\n  listen: \""+addr+"\"\n")
+			if cfg.Admin.Listen != addr {
+				t.Fatalf("admin.listen = %q, want %q", cfg.Admin.Listen, addr)
+			}
+		})
+	}
+
+	invalid := []string{
+		"not-an-address",
+		"127.0.0.1:badport",
+		"127.0.0.1:70000",
+		"127.0.0.1:65536",
+		"127.0.0.1:-1",
+		"127.0.0.1:",
+		":badport",
+		"localhost:http",
+		"127.0.0.1",
+		"[::1]",
+		"local host:9090",
+		"127.0.0.1 :9090",
+	}
+	for _, addr := range invalid {
+		t.Run("reject "+addr, func(t *testing.T) {
+			if _, err := decode(t, minimalValidConfig+"admin:\n  listen: \""+addr+"\"\n"); err == nil {
+				t.Fatalf("Decode() with admin.listen=%q returned nil error, want validation error", addr)
+			}
+		})
+	}
+}
+
 func TestDecodeExampleConfig(t *testing.T) {
 	cfg, err := Load("../../../config.example.yaml")
 	if err != nil {

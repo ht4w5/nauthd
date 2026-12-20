@@ -226,3 +226,36 @@ func TestRulesetWhitelistAllowsBeforeDeny(t *testing.T) {
 		})
 	}
 }
+
+func TestRulesetCountsAreNilSafeAndReflectCanonicalSnapshots(t *testing.T) {
+	var nilRuleset *Ruleset
+	if got := nilRuleset.RuleCount(); got != 0 {
+		t.Fatalf("nil Ruleset RuleCount() = %d, want 0", got)
+	}
+	if got := nilRuleset.WhitelistCount(); got != 0 {
+		t.Fatalf("nil Ruleset WhitelistCount() = %d, want 0", got)
+	}
+
+	empty := NewRuleset(nil, nil, 0)
+	if empty.RuleCount() != 0 || empty.WhitelistCount() != 0 {
+		t.Fatalf("empty Ruleset counts = rules %d whitelist %d, want 0 and 0", empty.RuleCount(), empty.WhitelistCount())
+	}
+
+	ruleset := NewRuleset([]Rule{
+		cidrRule("203.0.113.7/24", "b"),
+		cidrRule("203.0.113.0/24", "a"),
+		cidrRule("203.0.113.0/24", "c"),
+		userAgentRule("Bot/1.0", "ua"),
+		userAgentRule("", "skipped-empty-target"),
+	}, []netip.Prefix{
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("10.1.2.3/8"),
+		netip.MustParsePrefix("2001:db8::/32"),
+	}, 0)
+	if got := ruleset.RuleCount(); got != 2 {
+		t.Fatalf("RuleCount() = %d, want 2 canonical merged Rules", got)
+	}
+	if got := ruleset.WhitelistCount(); got != 2 {
+		t.Fatalf("WhitelistCount() = %d, want 2 canonical Whitelist entries", got)
+	}
+}
