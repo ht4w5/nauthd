@@ -451,7 +451,8 @@ sources:
 	baseRefreshSum := prometheusValue(t, base, "nauthd_refresh_duration_seconds_sum")
 
 	body := waitForMetrics(t, adminAddr, func(samples map[string]float64) bool {
-		return samples[`nauthd_refresh_total{outcome="failure"}`] > baseFailure
+		return samples[`nauthd_refresh_total{outcome="failure"}`] > baseFailure &&
+			samples["nauthd_refresh_duration_seconds_count"] > baseRefreshCount
 	})
 	after := parsePrometheusText(t, body)
 
