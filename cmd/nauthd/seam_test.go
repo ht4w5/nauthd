@@ -44,7 +44,9 @@ func loadConfig(t *testing.T, contents string) *config.Config {
 
 func startSeam(t *testing.T, cfg *config.Config) *httptest.Server {
 	t.Helper()
-	handler, err := newHandler(cfg, zerolog.Nop())
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	handler, err := newHandlerContext(ctx, cfg, zerolog.Nop())
 	if err != nil {
 		t.Fatalf("new handler: %v", err)
 	}
