@@ -13,6 +13,13 @@ server:
   # Must be at least 256, the maximum valid Reason size.
   max_reject_reason_bytes: 2048
 
+# Optional private admin diagnostics listener (disabled by default).
+# When listen is non-blank, a separate listener serves GET /metrics (and later
+# read-only diagnostics). It has no TLS or authentication; bind it to loopback
+# or restrict access with firewall rules.
+# admin:
+#   listen: "127.0.0.1:9090"
+
 log:
   level: info          # debug | info | warn | error
   output: stderr       # stderr | stdout | a file path

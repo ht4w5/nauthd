@@ -17,10 +17,15 @@ import (
 
 type Config struct {
 	Server    ServerConfig    `yaml:"server"`
+	Admin     AdminConfig     `yaml:"admin"`
 	Log       LogConfig       `yaml:"log"`
 	Refresh   RefreshConfig   `yaml:"refresh"`
 	Whitelist WhitelistConfig `yaml:"whitelist"`
 	Sources   []SourceConfig  `yaml:"sources"`
+}
+
+type AdminConfig struct {
+	Listen string `yaml:"listen"`
 }
 
 type ServerConfig struct {
@@ -119,6 +124,7 @@ func Decode(r io.Reader) (*Config, error) {
 	if cfg.Refresh.HTTP.UserAgent == "" {
 		cfg.Refresh.HTTP.UserAgent = identity.UserAgent()
 	}
+	cfg.Admin.Listen = strings.TrimSpace(cfg.Admin.Listen)
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
