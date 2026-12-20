@@ -6,7 +6,6 @@ import (
 	"io"
 	stdhttp "net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -777,28 +776,4 @@ sources:
 	}
 
 	app.stop(t)
-}
-
-func parsePrometheusSamples(body string) (map[string]float64, error) {
-	samples := make(map[string]float64)
-	for _, line := range strings.Split(body, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		idx := strings.LastIndexByte(line, ' ')
-		if idx < 0 {
-			continue
-		}
-		name := line[:idx]
-		value, err := strconv.ParseFloat(line[idx+1:], 64)
-		if err != nil {
-			if strings.HasPrefix(name, "nauthd_") {
-				return nil, fmt.Errorf("parse nauthd sample %q: %w", line, err)
-			}
-			continue
-		}
-		samples[name] = value
-	}
-	return samples, nil
 }

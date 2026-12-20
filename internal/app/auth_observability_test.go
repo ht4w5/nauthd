@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -28,31 +27,6 @@ sources:
       - cidr: "203.0.113.0/24"
         reason: "static-cidr-block"
 `, logLevel, logOutput, adminAddr)
-}
-
-func parsePrometheusText(t *testing.T, body string) map[string]float64 {
-	t.Helper()
-	samples := make(map[string]float64)
-	for _, line := range strings.Split(body, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		idx := strings.LastIndexByte(line, ' ')
-		if idx < 0 {
-			continue
-		}
-		name := line[:idx]
-		value, err := strconv.ParseFloat(line[idx+1:], 64)
-		if err != nil {
-			if strings.HasPrefix(name, "nauthd_") {
-				t.Fatalf("parse nauthd sample %q: %v", line, err)
-			}
-			continue
-		}
-		samples[name] = value
-	}
-	return samples
 }
 
 func prometheusValue(t *testing.T, samples map[string]float64, name string) float64 {

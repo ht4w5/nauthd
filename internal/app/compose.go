@@ -24,15 +24,6 @@ func newHandlerContext(ctx context.Context, cfg *config.Config, logger zerolog.L
 	return handler, err
 }
 
-func newHandlerContextWithRegistry(ctx context.Context, cfg *config.Config, logger zerolog.Logger, registry *metrics.Registry) (stdhttp.Handler, error) {
-	handler, _, err := newHandlerWithStoreAndRegistry(ctx, cfg, logger, registry)
-	return handler, err
-}
-
-func newHandlerWithStore(ctx context.Context, cfg *config.Config, logger zerolog.Logger) (stdhttp.Handler, *store.Store, error) {
-	return newHandlerWithStoreAndRegistry(ctx, cfg, logger, metrics.NewRegistry())
-}
-
 func newHandlerWithStoreAndRegistry(ctx context.Context, cfg *config.Config, logger zerolog.Logger, registry *metrics.Registry) (stdhttp.Handler, *store.Store, error) {
 	observer := newFanoutObserver(newLogObserver(logger))
 	sources, initialRules, err := buildSources(cfg, logger, observer)
@@ -49,7 +40,7 @@ func newHandlerWithStoreAndRegistry(ctx context.Context, cfg *config.Config, log
 	}
 	ruleset := acl.NewRuleset(initialRules, whitelist, cfg.Server.MaxRejectReasonBytes)
 	st := store.New(ruleset)
-	observer.add(newRefreshMetricsObserver(registry, configuredHTTPSources(cfg), func() *acl.Ruleset {
+	observer.add(newRefreshMetricsObserver(registry, configuredHTTPSources(sources), func() *acl.Ruleset {
 		return st.Load()
 	}))
 	authz := authorize.New(st)
@@ -66,14 +57,19 @@ func newHandlerWithStoreAndRegistry(ctx context.Context, cfg *config.Config, log
 	return handler, st, nil
 }
 
-func configuredHTTPSources(cfg *config.Config) []string {
+func configuredHTTPSources(sources []refresh.Source) []string {
 	names := make([]string, 0)
-	for i := range cfg.Sources {
-		if cfg.Sources[i].Type == "http" {
-			names = append(names, cfg.Sources[i].Name)
+	for _, src := range sources {
+		if isHTTPSource(src) {
+			names = append(names, src.Name())
 		}
 	}
 	return names
+}
+
+func isHTTPSource(src refresh.Source) bool {
+	h, ok := src.(interface{ IsHTTPSource() bool })
+	return ok && h.IsHTTPSource()
 }
 
 func buildSources(cfg *config.Config, logger zerolog.Logger, observer refresh.Observer) ([]refresh.Source, []acl.Rule, error) {

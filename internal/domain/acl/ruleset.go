@@ -63,6 +63,24 @@ func (r *Ruleset) Whitelist() []netip.Prefix {
 	return out
 }
 
+// RuleCount returns the number of canonical merged Rules without copying the
+// underlying snapshot.
+func (r *Ruleset) RuleCount() int {
+	if r == nil {
+		return 0
+	}
+	return len(r.canonicalRules)
+}
+
+// WhitelistCount returns the number of canonical Whitelist entries without
+// copying the underlying snapshot.
+func (r *Ruleset) WhitelistCount() int {
+	if r == nil {
+		return 0
+	}
+	return len(r.whitelistDump)
+}
+
 // MaxRejectReasonBytes returns the reject reason byte cap enforced by this
 // Ruleset for Decision evaluation.
 func (r *Ruleset) MaxRejectReasonBytes() int {

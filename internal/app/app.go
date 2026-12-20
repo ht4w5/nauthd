@@ -97,6 +97,8 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) int {
 		Int("max_reject_reason_bytes", cfg.Server.MaxRejectReasonBytes)
 	if adminLn != nil {
 		startup = startup.Str("admin.listen", adminLn.Addr().String())
+	} else if strings.TrimSpace(cfg.Admin.Listen) != "" {
+		startup = startup.Str("admin.listen", cfg.Admin.Listen)
 	}
 	startup.Msg("starting nauthd")
 	srv := newServer(handler)

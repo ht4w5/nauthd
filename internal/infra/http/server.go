@@ -54,12 +54,8 @@ type Handler struct {
 	observer   Observer
 }
 
-func NewHandler(authorizer Authorizer, observers ...Observer) *Handler {
-	h := &Handler{authorizer: authorizer}
-	if len(observers) > 0 {
-		h.observer = observers[0]
-	}
-	return h
+func NewHandler(authorizer Authorizer, observer Observer) *Handler {
+	return &Handler{authorizer: authorizer, observer: observer}
 }
 
 // ParseRealIP extracts a single literal IP from Nauthd-Real-IP. It trims
