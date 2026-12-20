@@ -141,6 +141,47 @@ func startRunServer(t *testing.T, cfgPath string, configure func(*Options)) *run
 	}
 }
 
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := ln.Addr().String()
+	if err := ln.Close(); err != nil {
+		t.Fatalf("close listener: %v", err)
+	}
+	return addr
+}
+
+type adminResult struct {
+	status      int
+	contentType string
+	body        string
+}
+
+func requestAdmin(t *testing.T, method, url string) adminResult {
+	t.Helper()
+	req, err := stdhttp.NewRequest(method, url, nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	resp, err := stdhttp.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("do request: %v", err)
+	}
+	defer resp.Body.Close()
+	rawBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	return adminResult{
+		status:      resp.StatusCode,
+		contentType: resp.Header.Get("Content-Type"),
+		body:        string(rawBody),
+	}
+}
+
 func (a *runningApp) stop(t *testing.T) {
 	t.Helper()
 	a.cancel()
@@ -353,6 +394,231 @@ sources:
 			t.Errorf("ip %s: reject reason = %q, want %q", tt.ip, res.rejectReason, tt.want)
 		}
 	}
+}
+
+func TestAdminMetricsEndpointServesPrometheusText(t *testing.T) {
+	adminAddr := freeAddr(t)
+	cfgPath := writeConfig(t, fmt.Sprintf(`
+server:
+  listen: "127.0.0.1:1"
+log:
+  level: error
+  output: stderr
+admin:
+  listen: %q
+sources:
+  - name: static-block
+    type: inline
+    entries:
+      - cidr: "203.0.113.0/24"
+        reason: "static-cidr-block"
+`, adminAddr))
+	app := startRunServer(t, cfgPath, nil)
+
+	res := requestAdmin(t, "GET", "http://"+adminAddr+"/metrics")
+	if res.status != 200 {
+		t.Fatalf("GET /metrics status = %d, want 200; body=%q", res.status, res.body)
+	}
+	if !strings.HasPrefix(res.contentType, "text/plain") {
+		t.Fatalf("GET /metrics Content-Type = %q, want text/plain Prometheus exposition", res.contentType)
+	}
+	for _, want := range []string{
+		"# HELP go_memstats_alloc_bytes\n",
+		"# TYPE go_memstats_alloc_bytes gauge",
+		"# HELP go_goroutines\n",
+		"# TYPE go_goroutines gauge",
+		"# HELP process_resident_memory_bytes\n",
+		"# TYPE process_resident_memory_bytes gauge",
+		"\ngo_goroutines ",
+		"\nprocess_resident_memory_bytes ",
+	} {
+		if !strings.Contains(res.body, want) {
+			t.Fatalf("GET /metrics body missing %q:\n%s", want, res.body)
+		}
+	}
+
+	for _, method := range []string{"POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"} {
+		t.Run("method "+method, func(t *testing.T) {
+			res := requestAdmin(t, method, "http://"+adminAddr+"/metrics")
+			if res.status != 405 {
+				t.Fatalf("%s /metrics status = %d, want 405; body=%q", method, res.status, res.body)
+			}
+		})
+	}
+	for _, path := range []string{"/", "/unknown", "/metrics/extra", "/metrics/"} {
+		t.Run("path "+path, func(t *testing.T) {
+			res := requestAdmin(t, "GET", "http://"+adminAddr+path)
+			if res.status != 404 {
+				t.Fatalf("GET %s status = %d, want 404; body=%q", path, res.status, res.body)
+			}
+		})
+	}
+
+	app.stop(t)
+}
+
+func TestRunAdminListenerDisabledByDefault(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "nauthd.log")
+	cfgPath := writeConfig(t, fmt.Sprintf(`
+server:
+  listen: "127.0.0.1:1"
+log:
+  level: info
+  output: %q
+sources:
+  - name: static-block
+    type: inline
+    entries:
+      - cidr: "203.0.113.0/24"
+        reason: "static-cidr-block"
+`, logPath))
+	app := startRunServer(t, cfgPath, nil)
+	res := requestAuth(t, nil, "GET", app.baseURL+"/", "203.0.113.5", "")
+	if res.status != 403 || res.rejectReason != "static-cidr-block" {
+		t.Fatalf("auth status=%d reason=%q, want 403 static-cidr-block", res.status, res.rejectReason)
+	}
+	app.stop(t)
+
+	logData, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read log file: %v", err)
+	}
+	if strings.Contains(string(logData), "admin") {
+		t.Fatalf("log mentions admin while listener disabled: %q", string(logData))
+	}
+}
+
+func TestAdminBindFailureLogsErrorAndAuthKeepsServing(t *testing.T) {
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = occupied.Close() })
+	adminAddr := occupied.Addr().String()
+	logPath := filepath.Join(t.TempDir(), "nauthd.log")
+	cfgPath := writeConfig(t, fmt.Sprintf(`
+server:
+  listen: "127.0.0.1:1"
+log:
+  level: error
+  output: %q
+admin:
+  listen: %q
+sources:
+  - name: static-block
+    type: inline
+    entries:
+      - cidr: "203.0.113.0/24"
+        reason: "static-cidr-block"
+`, logPath, adminAddr))
+	app := startRunServer(t, cfgPath, nil)
+	res := requestAuth(t, nil, "GET", app.baseURL+"/", "203.0.113.5", "")
+	if res.status != 403 || res.rejectReason != "static-cidr-block" {
+		t.Fatalf("auth status=%d reason=%q, want 403 static-cidr-block", res.status, res.rejectReason)
+	}
+	app.stop(t)
+
+	logData, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read log file: %v", err)
+	}
+	logs := string(logData)
+	for _, want := range []string{`"level":"error"`, `"message":"admin listen failed"`, adminAddr} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("log missing %q: %q", want, logs)
+		}
+	}
+}
+
+func TestServeAdminLogsServeError(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	if err := ln.Close(); err != nil {
+		t.Fatalf("close listener: %v", err)
+	}
+	buf := &syncBuffer{}
+	logger := zerolog.New(buf).Level(zerolog.ErrorLevel)
+	serveAdmin(context.Background(), ln, &stdhttp.Server{Handler: stdhttp.NotFoundHandler()}, logger)
+	logs := buf.String()
+	for _, want := range []string{`"level":"error"`, `"message":"admin server failed"`} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("log missing %q: %q", want, logs)
+		}
+	}
+}
+
+func TestAdminListenerShutsDownWithMainServer(t *testing.T) {
+	adminAddr := freeAddr(t)
+	cfgPath := writeConfig(t, fmt.Sprintf(`
+server:
+  listen: "127.0.0.1:1"
+log:
+  level: error
+  output: stderr
+admin:
+  listen: %q
+sources:
+  - name: static-block
+    type: inline
+    entries:
+      - cidr: "203.0.113.0/24"
+        reason: "static-cidr-block"
+`, adminAddr))
+	app := startRunServer(t, cfgPath, nil)
+	if res := requestAdmin(t, "GET", "http://"+adminAddr+"/metrics"); res.status != 200 {
+		t.Fatalf("GET /metrics before shutdown status = %d, want 200", res.status)
+	}
+	app.stop(t)
+
+	conn, err := net.DialTimeout("tcp", adminAddr, 100*time.Millisecond)
+	if err == nil {
+		_ = conn.Close()
+		t.Fatal("admin listener still accepting connections after shutdown")
+	}
+}
+
+func TestConcurrentAuthAndAdminMetricsScrapes(t *testing.T) {
+	adminAddr := freeAddr(t)
+	cfgPath := writeConfig(t, fmt.Sprintf(`
+server:
+  listen: "127.0.0.1:1"
+log:
+  level: error
+  output: stderr
+admin:
+  listen: %q
+sources:
+  - name: static-block
+    type: inline
+    entries:
+      - cidr: "203.0.113.0/24"
+        reason: "static-cidr-block"
+`, adminAddr))
+	app := startRunServer(t, cfgPath, nil)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 25; j++ {
+				res := requestAuth(t, nil, "GET", app.baseURL+"/", "203.0.113.7", "")
+				if res.status != 403 || res.rejectReason != "static-cidr-block" {
+					t.Errorf("unexpected auth result: %+v", res)
+					return
+				}
+				metricsRes := requestAdmin(t, "GET", "http://"+adminAddr+"/metrics")
+				if metricsRes.status != 200 || !strings.Contains(metricsRes.body, "go_goroutines ") {
+					t.Errorf("unexpected metrics result: status=%d body=%q", metricsRes.status, metricsRes.body)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	app.stop(t)
 }
 
 func TestServerServesHTTP1AndUnencryptedHTTP2(t *testing.T) {

@@ -69,6 +69,9 @@ sources:
 	if cfg.Refresh.HTTP.UserAgent != identity.UserAgent() {
 		t.Fatalf("refresh.http.user_agent = %q, want identity.UserAgent() %q", cfg.Refresh.HTTP.UserAgent, identity.UserAgent())
 	}
+	if cfg.Admin.Listen != "" {
+		t.Fatalf("admin.listen = %q, want disabled by default", cfg.Admin.Listen)
+	}
 }
 
 func TestDecodeValidConfigAndDurationOverrides(t *testing.T) {
@@ -136,6 +139,30 @@ sources:
 	}
 }
 
+func TestDecodeOptionalAdminListener(t *testing.T) {
+	t.Run("non-blank listen is accepted", func(t *testing.T) {
+		cfg := mustDecode(t, minimalValidConfig+"admin:\n  listen: \"127.0.0.1:9090\"\n")
+		if cfg.Admin.Listen != "127.0.0.1:9090" {
+			t.Fatalf("admin.listen = %q, want 127.0.0.1:9090", cfg.Admin.Listen)
+		}
+	})
+	for _, tc := range []struct {
+		name  string
+		block string
+	}{
+		{name: "empty string", block: "admin:\n  listen: \"\"\n"},
+		{name: "whitespace only", block: "admin:\n  listen: \"   \"\n"},
+		{name: "empty block", block: "admin: {}\n"},
+	} {
+		t.Run(tc.name+" disables admin", func(t *testing.T) {
+			cfg := mustDecode(t, minimalValidConfig+tc.block)
+			if cfg.Admin.Listen != "" {
+				t.Fatalf("admin.listen = %q, want empty/disabled", cfg.Admin.Listen)
+			}
+		})
+	}
+}
+
 func TestDecodeExampleConfig(t *testing.T) {
 	cfg, err := Load("../../../config.example.yaml")
 	if err != nil {
@@ -153,6 +180,9 @@ func TestDecodeExampleConfig(t *testing.T) {
 	if cfg.Refresh.Interval <= 0 || cfg.Refresh.HTTP.Timeout <= 0 ||
 		cfg.Refresh.HTTP.MaxBytes <= 0 || cfg.Refresh.HTTP.UserAgent == "" {
 		t.Fatalf("example refresh settings incomplete: %+v", cfg.Refresh)
+	}
+	if cfg.Admin.Listen != "" {
+		t.Fatalf("example admin.listen = %q, want disabled", cfg.Admin.Listen)
 	}
 	if len(cfg.Whitelist.CIDRs) == 0 {
 		t.Fatal("example config has no whitelist CIDRs")
@@ -196,6 +226,7 @@ func TestDecodeRejectsUnknownKeys(t *testing.T) {
 		{name: "source", yaml: strings.Replace(minimalValidConfig, "  - name: static-block\n", "  - name: static-block\n    bogus: true\n", 1)},
 		{name: "entry", yaml: strings.Replace(minimalValidConfig, "        reason: \"static-cidr-block\"\n", "        reason: \"static-cidr-block\"\n        bogus: true\n", 1)},
 		{name: "refresh http", yaml: strings.Replace(minimalValidConfig, "sources:\n", "refresh:\n  http:\n    bogus: true\nsources:\n", 1)},
+		{name: "admin", yaml: strings.Replace(minimalValidConfig, "sources:\n", "admin:\n  listen: \"127.0.0.1:9090\"\n  bogus: true\nsources:\n", 1)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

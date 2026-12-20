@@ -8,11 +8,14 @@ import (
 	"io"
 	"net"
 	stdhttp "net/http"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog"
 
+	"github.com/ht4w5/nauthd/internal/infra/admin"
 	"github.com/ht4w5/nauthd/internal/infra/config"
+	"github.com/ht4w5/nauthd/internal/infra/metrics"
 )
 
 type Options struct {
@@ -67,11 +70,35 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%v\n", err)
 		return 1
 	}
+	metricsRegistry := metrics.NewRegistry()
+	var adminLn net.Listener
+	var adminCtx context.Context
+	var adminCancel context.CancelFunc
+	var adminDone chan struct{}
+	if strings.TrimSpace(cfg.Admin.Listen) != "" {
+		adminLn, err = net.Listen("tcp", cfg.Admin.Listen)
+		if err != nil {
+			logger.Error().Err(err).Str("listen", cfg.Admin.Listen).Msg("admin listen failed")
+		} else {
+			adminSrv := &stdhttp.Server{Handler: admin.NewHandler(metricsRegistry)}
+			adminCtx, adminCancel = context.WithCancel(ctx)
+			adminDone = make(chan struct{})
+			go func() {
+				defer close(adminDone)
+				serveAdmin(adminCtx, adminLn, adminSrv, logger)
+			}()
+		}
+	}
 	logger.Info().Str("listen", ln.Addr().String()).Msg("starting nauthd")
 	srv := newServer(handler)
-	if err := serve(ctx, ln, srv, logger); err != nil {
-		logger.Error().Err(err).Msg("server failed")
-		fmt.Fprintf(stderr, "%v\n", err)
+	serveErr := serve(ctx, ln, srv, logger)
+	if adminCancel != nil {
+		adminCancel()
+		<-adminDone
+	}
+	if serveErr != nil {
+		logger.Error().Err(serveErr).Msg("server failed")
+		fmt.Fprintf(stderr, "%v\n", serveErr)
 		return 1
 	}
 	return 0
@@ -114,6 +141,30 @@ func newServer(handler stdhttp.Handler) *stdhttp.Server {
 	return &stdhttp.Server{
 		Handler:   handler,
 		Protocols: protocols,
+	}
+}
+
+func serveAdmin(ctx context.Context, ln net.Listener, srv *stdhttp.Server, logger zerolog.Logger) {
+	defer ln.Close()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Serve(ln)
+	}()
+	select {
+	case err := <-errCh:
+		if err != nil && !errors.Is(err, stdhttp.ErrServerClosed) {
+			logger.Error().Err(err).Msg("admin server failed")
+		}
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			logger.Error().Err(err).Msg("admin graceful shutdown failed")
+			_ = srv.Close()
+		}
+		if err := <-errCh; err != nil && !errors.Is(err, stdhttp.ErrServerClosed) {
+			logger.Error().Err(err).Msg("admin server failed")
+		}
 	}
 }
 
