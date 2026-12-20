@@ -68,7 +68,7 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) int {
 		return 1
 	}
 	logger.Info().Str("listen", ln.Addr().String()).Msg("starting nauthd")
-	srv := &stdhttp.Server{Handler: handler}
+	srv := newServer(handler)
 	if err := serve(ctx, ln, srv, logger); err != nil {
 		logger.Error().Err(err).Msg("server failed")
 		fmt.Fprintf(stderr, "%v\n", err)
@@ -104,6 +104,17 @@ func runTestSources(ctx context.Context, cfg *config.Config, logger zerolog.Logg
 		return 1
 	}
 	return 0
+}
+
+func newServer(handler stdhttp.Handler) *stdhttp.Server {
+	protocols := new(stdhttp.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetHTTP2(true)
+	protocols.SetUnencryptedHTTP2(true)
+	return &stdhttp.Server{
+		Handler:   handler,
+		Protocols: protocols,
+	}
 }
 
 func serve(ctx context.Context, ln net.Listener, srv *stdhttp.Server, logger zerolog.Logger) error {
