@@ -4,15 +4,11 @@ package aclsource
 import (
 	"context"
 
-	"github.com/ht4w5/nauthd/internal/domain/acl"
+	"github.com/ht4w5/nauthd/internal/app/refresh"
 )
 
 // Result is the outcome of loading one Source.
-type Result struct {
-	Rules    []acl.Rule
-	Skipped  int
-	Warnings []string
-}
+type Result = refresh.Result
 
 // Source is an origin of deny Rules: inline config or an HTTP endpoint.
 type Source interface {

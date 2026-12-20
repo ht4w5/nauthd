@@ -19,6 +19,7 @@ import (
 	"golang.org/x/net/http2/h2c"
 
 	"github.com/ht4w5/nauthd/internal/app/authorize"
+	"github.com/ht4w5/nauthd/internal/app/refresh"
 	"github.com/ht4w5/nauthd/internal/app/store"
 	"github.com/ht4w5/nauthd/internal/domain/acl"
 	"github.com/ht4w5/nauthd/internal/identity"
@@ -97,7 +98,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	defer closer.Close()
 
-	handler, err := newHandler(cfg, logger)
+	handler, err := newHandlerContext(ctx, cfg, logger)
 	if err != nil {
 		logger.Error().Err(err).Msg("initialize handler failed")
 		fmt.Fprintf(stderr, "%v\n", err)
@@ -174,29 +175,13 @@ func newLogger(cfg config.LogConfig, levelOverride, format string) (zerolog.Logg
 }
 
 func newHandler(cfg *config.Config, logger zerolog.Logger) (stdhttp.Handler, error) {
-	rules := make([]acl.Rule, 0)
-	for i := range cfg.Sources {
-		srcCfg := &cfg.Sources[i]
-		entries := make([]aclsource.InlineEntry, 0, len(srcCfg.Entries))
-		for _, entry := range srcCfg.Entries {
-			entries = append(entries, aclsource.InlineEntry{
-				CIDR:      entry.CIDR,
-				UserAgent: entry.UserAgent,
-				Reason:    entry.Reason,
-			})
-		}
-		src, err := aclsource.NewInlineSource(srcCfg.Name, srcCfg.ReasonRegex, srcCfg.ReasonFallback, entries)
-		if err != nil {
-			return nil, err
-		}
-		result, err := src.Load(context.Background())
-		if err != nil {
-			return nil, err
-		}
-		for _, warning := range result.Warnings {
-			logger.Warn().Str("source", srcCfg.Name).Msg(warning)
-		}
-		rules = append(rules, result.Rules...)
+	return newHandlerContext(context.Background(), cfg, logger)
+}
+
+func newHandlerContext(ctx context.Context, cfg *config.Config, logger zerolog.Logger) (stdhttp.Handler, error) {
+	sources, initialRules, err := buildSources(cfg, logger)
+	if err != nil {
+		return nil, err
 	}
 	whitelist := make([]netip.Prefix, 0, len(cfg.Whitelist.CIDRs))
 	for i, raw := range cfg.Whitelist.CIDRs {
@@ -206,12 +191,74 @@ func newHandler(cfg *config.Config, logger zerolog.Logger) (stdhttp.Handler, err
 		}
 		whitelist = append(whitelist, prefix)
 	}
-	ruleset := acl.NewRuleset(rules, whitelist, cfg.Server.MaxRejectReasonBytes)
+	ruleset := acl.NewRuleset(initialRules, whitelist, cfg.Server.MaxRejectReasonBytes)
 	st := store.New(ruleset)
 	authz := authorize.New(st)
 	handler := infrahttp.NewHandler(authz)
-	logger.Debug().Int("rules", len(rules)).Msg("loaded inline rules")
+	refreshSvc := refresh.New(st, refresh.Config{
+		Sources:              sources,
+		Whitelist:            whitelist,
+		MaxRejectReasonBytes: cfg.Server.MaxRejectReasonBytes,
+		Interval:             cfg.Refresh.Interval,
+		Logger:               logger,
+	})
+	go refreshSvc.Run(ctx)
+	logger.Debug().Int("rules", len(initialRules)).Msg("initialized ruleset")
 	return h2c.NewHandler(handler, &http2.Server{}), nil
+}
+
+func buildSources(cfg *config.Config, logger zerolog.Logger) ([]refresh.Source, []acl.Rule, error) {
+	sources := make([]refresh.Source, 0, len(cfg.Sources))
+	initialRules := make([]acl.Rule, 0)
+	for i := range cfg.Sources {
+		srcCfg := &cfg.Sources[i]
+		switch srcCfg.Type {
+		case "inline":
+			entries := make([]aclsource.InlineEntry, 0, len(srcCfg.Entries))
+			for _, entry := range srcCfg.Entries {
+				entries = append(entries, aclsource.InlineEntry{
+					CIDR:      entry.CIDR,
+					UserAgent: entry.UserAgent,
+					Reason:    entry.Reason,
+				})
+			}
+			src, err := aclsource.NewInlineSource(srcCfg.Name, srcCfg.ReasonRegex, srcCfg.ReasonFallback, entries)
+			if err != nil {
+				return nil, nil, err
+			}
+			result, err := src.Load(context.Background())
+			if err != nil {
+				return nil, nil, err
+			}
+			for _, warning := range result.Warnings {
+				logger.Warn().Str("source", srcCfg.Name).Msg(warning)
+			}
+			initialRules = append(initialRules, result.Rules...)
+			sources = append(sources, src)
+		case "http":
+			userAgent := cfg.Refresh.HTTP.UserAgent
+			if userAgent == "" {
+				userAgent = identity.UserAgent()
+			}
+			src, err := aclsource.NewHTTPSource(aclsource.HTTPSourceConfig{
+				Name:           srcCfg.Name,
+				URL:            srcCfg.URL,
+				Format:         srcCfg.Format,
+				Timeout:        cfg.EffectiveTimeout(srcCfg),
+				MaxBytes:       cfg.EffectiveMaxBytes(srcCfg),
+				UserAgent:      userAgent,
+				ReasonRegex:    srcCfg.ReasonRegex,
+				ReasonFallback: srcCfg.ReasonFallback,
+			})
+			if err != nil {
+				return nil, nil, err
+			}
+			sources = append(sources, src)
+		default:
+			return nil, nil, fmt.Errorf("source %q: unsupported type %q", srcCfg.Name, srcCfg.Type)
+		}
+	}
+	return sources, initialRules, nil
 }
 
 func serve(ctx context.Context, ln net.Listener, srv *stdhttp.Server, logger zerolog.Logger) error {

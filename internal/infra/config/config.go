@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -176,13 +177,58 @@ func (c *Config) Validate() error {
 	return nil
 }
 
-func validateSource(src *SourceConfig) error {
-	if src.Type != "inline" {
-		if src.Type == "" {
-			return fmt.Errorf("type is required")
-		}
-		return fmt.Errorf("unsupported type %q (only inline is supported)", src.Type)
+// EffectiveMaxBytes returns the Source max_bytes override or the refresh.http
+// default when unset.
+func (c *Config) EffectiveMaxBytes(src *SourceConfig) int64 {
+	if src.MaxBytes > 0 {
+		return src.MaxBytes
 	}
+	return c.Refresh.HTTP.MaxBytes
+}
+
+// EffectiveTimeout returns the Source timeout override or the refresh.http
+// default when unset.
+func (c *Config) EffectiveTimeout(src *SourceConfig) time.Duration {
+	if src.Timeout > 0 {
+		return src.Timeout
+	}
+	return c.Refresh.HTTP.Timeout
+}
+
+// EffectiveRetries returns the Source retries override or the refresh.http
+// default when unset.
+func (c *Config) EffectiveRetries(src *SourceConfig) int {
+	if src.Retries != nil {
+		return *src.Retries
+	}
+	return c.Refresh.HTTP.Retries
+}
+
+func validateSource(src *SourceConfig) error {
+	switch src.Type {
+	case "inline":
+		return validateInlineSource(src)
+	case "http":
+		return validateHTTPSource(src)
+	case "":
+		return fmt.Errorf("type is required")
+	default:
+		return fmt.Errorf("unsupported type %q (only inline and http are supported)", src.Type)
+	}
+}
+
+func validateReasonPolicy(src *SourceConfig) error {
+	fallback := src.Name
+	if src.ReasonFallback != nil {
+		fallback = *src.ReasonFallback
+	}
+	if _, err := acl.NewReasonPolicy(src.ReasonRegex, fallback); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateInlineSource(src *SourceConfig) error {
 	if src.URL != "" {
 		return fmt.Errorf("inline source forbids url")
 	}
@@ -204,11 +250,7 @@ func validateSource(src *SourceConfig) error {
 	if len(src.Entries) == 0 {
 		return fmt.Errorf("entries must not be empty")
 	}
-	fallback := src.Name
-	if src.ReasonFallback != nil {
-		fallback = *src.ReasonFallback
-	}
-	if _, err := acl.NewReasonPolicy(src.ReasonRegex, fallback); err != nil {
+	if err := validateReasonPolicy(src); err != nil {
 		return err
 	}
 	for i, entry := range src.Entries {
@@ -226,4 +268,40 @@ func validateSource(src *SourceConfig) error {
 		}
 	}
 	return nil
+}
+
+func validateHTTPSource(src *SourceConfig) error {
+	if strings.TrimSpace(src.URL) == "" {
+		return fmt.Errorf("url is required")
+	}
+	parsed, err := url.Parse(src.URL)
+	if err != nil || !parsed.IsAbs() || parsed.Host == "" {
+		return fmt.Errorf("url %q must be an absolute http or https URL", src.URL)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return fmt.Errorf("url %q must use http or https", src.URL)
+	}
+	switch src.Format {
+	case "simple":
+	case "":
+		return fmt.Errorf("format is required")
+	default:
+		return fmt.Errorf("unsupported format %q (only simple is supported)", src.Format)
+	}
+	if len(src.Entries) != 0 {
+		return fmt.Errorf("http source forbids entries")
+	}
+	if src.TLS != nil {
+		return fmt.Errorf("tls is not supported")
+	}
+	if src.MaxBytes < 0 {
+		return fmt.Errorf("max_bytes must be positive")
+	}
+	if src.Timeout < 0 {
+		return fmt.Errorf("timeout must be positive")
+	}
+	if src.Retries != nil && *src.Retries < 0 {
+		return fmt.Errorf("retries must not be negative")
+	}
+	return validateReasonPolicy(src)
 }

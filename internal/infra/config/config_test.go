@@ -195,12 +195,39 @@ sources:
     entries:
       - cidr: "203.0.113.0/24"
 `},
-		{name: "http type unsupported", yaml: `
+		{name: "http format unsupported", yaml: `
+sources:
+  - name: remote
+    type: http
+    format: unknown
+    url: "http://example.test/report.json"
+`},
+		{name: "http missing url", yaml: `
+sources:
+  - name: remote
+    type: http
+    format: simple
+`},
+		{name: "http bad url scheme", yaml: `
+sources:
+  - name: remote
+    type: http
+    format: simple
+    url: "ftp://example.test/report.json"
+`},
+		{name: "http forbids entries", yaml: `
 sources:
   - name: remote
     type: http
     format: simple
     url: "http://example.test/report.json"
+    entries:
+      - cidr: "203.0.113.0/24"
+`},
+		{name: "unknown type", yaml: `
+sources:
+  - name: static-block
+    type: bogus
 `},
 		{name: "inline forbids url", yaml: `
 sources:
@@ -376,5 +403,53 @@ func TestDecodeServerAndLogValidation(t *testing.T) {
 		if _, err := decode(t, yaml); err == nil {
 			t.Errorf("case %d: expected validation error", i)
 		}
+	}
+}
+
+func TestDecodeAcceptsHTTPSimpleSourceAndEffectiveOverrides(t *testing.T) {
+	cfg := mustDecode(t, `
+refresh:
+  http:
+    timeout: 4s
+    retries: 3
+    max_bytes: 2048
+    user_agent: "custom-ua"
+sources:
+  - name: remote-simple
+    type: http
+    format: simple
+    url: "https://acl.example/report.json"
+    max_bytes: 1024
+    timeout: 2s
+    retries: 0
+    reason_regex: "^[a-z0-9._-]+$"
+    reason_fallback: "remote-fallback"
+  - name: remote-defaults
+    type: http
+    format: simple
+    url: "http://acl.example/report.json"
+`)
+	if len(cfg.Sources) != 2 {
+		t.Fatalf("sources = %+v", cfg.Sources)
+	}
+	first := &cfg.Sources[0]
+	if got := cfg.EffectiveMaxBytes(first); got != 1024 {
+		t.Fatalf("effective max_bytes = %d, want 1024", got)
+	}
+	if got := cfg.EffectiveTimeout(first); got != 2*time.Second {
+		t.Fatalf("effective timeout = %v, want 2s", got)
+	}
+	if got := cfg.EffectiveRetries(first); got != 0 {
+		t.Fatalf("effective retries = %d, want 0", got)
+	}
+	second := &cfg.Sources[1]
+	if got := cfg.EffectiveMaxBytes(second); got != 2048 {
+		t.Fatalf("default effective max_bytes = %d, want 2048", got)
+	}
+	if got := cfg.EffectiveTimeout(second); got != 4*time.Second {
+		t.Fatalf("default effective timeout = %v, want 4s", got)
+	}
+	if got := cfg.EffectiveRetries(second); got != 3 {
+		t.Fatalf("default effective retries = %d, want 3", got)
 	}
 }
