@@ -89,7 +89,16 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) int {
 			}()
 		}
 	}
-	logger.Info().Str("listen", ln.Addr().String()).Msg("starting nauthd")
+	startup := logger.Info().
+		Str("listen", ln.Addr().String()).
+		Dur("refresh_interval", cfg.Refresh.Interval).
+		Int("sources", len(cfg.Sources)).
+		Int("whitelist_entries", len(cfg.Whitelist.CIDRs)).
+		Int("max_reject_reason_bytes", cfg.Server.MaxRejectReasonBytes)
+	if adminLn != nil {
+		startup = startup.Str("admin.listen", adminLn.Addr().String())
+	}
+	startup.Msg("starting nauthd")
 	srv := newServer(handler)
 	serveErr := serve(ctx, ln, srv, logger)
 	if adminCancel != nil {
@@ -105,10 +114,11 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) int {
 }
 
 func runTestSources(ctx context.Context, cfg *config.Config, logger zerolog.Logger, stdout, stderr io.Writer) int {
+	observer := newLogObserver(logger)
 	failed := false
 	for i := range cfg.Sources {
 		srcCfg := &cfg.Sources[i]
-		src, err := newSource(cfg, srcCfg)
+		src, err := newSource(cfg, srcCfg, observer)
 		if err != nil {
 			failed = true
 			fmt.Fprintf(stdout, "source %s: rules=0 skipped=0 error=%v\n", srcCfg.Name, err)

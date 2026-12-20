@@ -19,7 +19,8 @@ import (
 )
 
 func newHandlerContext(ctx context.Context, cfg *config.Config, logger zerolog.Logger) (stdhttp.Handler, error) {
-	sources, initialRules, err := buildSources(cfg, logger)
+	observer := newLogObserver(logger)
+	sources, initialRules, err := buildSources(cfg, logger, observer)
 	if err != nil {
 		return nil, err
 	}
@@ -40,18 +41,18 @@ func newHandlerContext(ctx context.Context, cfg *config.Config, logger zerolog.L
 		Whitelist:            whitelist,
 		MaxRejectReasonBytes: cfg.Server.MaxRejectReasonBytes,
 		Interval:             cfg.Refresh.Interval,
-		Logger:               logger,
+		Observer:             observer,
 	})
 	go refreshSvc.Run(ctx)
 	logger.Debug().Int("rules", len(initialRules)).Msg("initialized ruleset")
 	return handler, nil
 }
 
-func buildSources(cfg *config.Config, logger zerolog.Logger) ([]refresh.Source, []acl.Rule, error) {
+func buildSources(cfg *config.Config, logger zerolog.Logger, observer refresh.Observer) ([]refresh.Source, []acl.Rule, error) {
 	sources := make([]refresh.Source, 0, len(cfg.Sources))
 	initialRules := make([]acl.Rule, 0)
 	for i := range cfg.Sources {
-		src, rules, err := buildSource(cfg, &cfg.Sources[i], logger)
+		src, rules, err := buildSource(cfg, &cfg.Sources[i], logger, observer)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -61,7 +62,7 @@ func buildSources(cfg *config.Config, logger zerolog.Logger) ([]refresh.Source, 
 	return sources, initialRules, nil
 }
 
-func newSource(cfg *config.Config, srcCfg *config.SourceConfig) (refresh.Source, error) {
+func newSource(cfg *config.Config, srcCfg *config.SourceConfig, observer refresh.Observer) (refresh.Source, error) {
 	switch srcCfg.Type {
 	case "inline":
 		rules := make([]aclsource.InlineRule, 0, len(srcCfg.Entries))
@@ -101,6 +102,7 @@ func newSource(cfg *config.Config, srcCfg *config.SourceConfig) (refresh.Source,
 			ReasonRegex:    srcCfg.ReasonRegex,
 			ReasonFallback: srcCfg.ReasonFallback,
 			TLS:            tlsCfg,
+			Observer:       observer,
 		})
 		if err != nil {
 			return nil, err
@@ -111,8 +113,8 @@ func newSource(cfg *config.Config, srcCfg *config.SourceConfig) (refresh.Source,
 	}
 }
 
-func buildSource(cfg *config.Config, srcCfg *config.SourceConfig, logger zerolog.Logger) (refresh.Source, []acl.Rule, error) {
-	src, err := newSource(cfg, srcCfg)
+func buildSource(cfg *config.Config, srcCfg *config.SourceConfig, logger zerolog.Logger, observer refresh.Observer) (refresh.Source, []acl.Rule, error) {
+	src, err := newSource(cfg, srcCfg, observer)
 	if err != nil {
 		return nil, nil, err
 	}
