@@ -4,12 +4,16 @@
 
 **Blocked by:** 01 (Move daemon composition into internal/app)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] No production or test code imports the deprecated h2c package or `golang.org/x/net/http2`.
-- [ ] The application server construction path enables HTTP/1.1, HTTP/2 over TLS, and unencrypted HTTP/2 using standard-library protocol settings; the auth handler itself remains a plain transport-agnostic HTTP handler.
-- [ ] HTTP/1.1 and cleartext HTTP/2 are both served on the same configured listener, with no changes required to the nginx example configuration.
-- [ ] The h2c test starts the server through the production server construction and protocol configuration path on a real TCP listener and uses the standard library's unencrypted HTTP/2 transport configuration, asserting an HTTP/2 response with the expected Decision status, Reject reason header, and empty body.
-- [ ] The same server construction path is verified to still serve HTTP/1.1 requests correctly.
-- [ ] Module tidying removes the direct `golang.org/x/net` requirement when nothing else requires it; no external HTTP/2 replacement package is added.
-- [ ] The full test suite, race test suite, and Makefile build pass, and the h2c deprecation diagnostic is gone.
+- [x] No production or test code imports the deprecated h2c package or `golang.org/x/net/http2`.
+- [x] The application server construction path enables HTTP/1.1, HTTP/2 over TLS, and unencrypted HTTP/2 using standard-library protocol settings; the auth handler itself remains a plain transport-agnostic HTTP handler.
+- [x] HTTP/1.1 and cleartext HTTP/2 are both served on the same configured listener, with no changes required to the nginx example configuration.
+- [x] The h2c test starts the server through the production server construction and protocol configuration path on a real TCP listener and uses the standard library's unencrypted HTTP/2 transport configuration, asserting an HTTP/2 response with the expected Decision status, Reject reason header, and empty body.
+- [x] The same server construction path is verified to still serve HTTP/1.1 requests correctly.
+- [x] Module tidying removes the direct `golang.org/x/net` requirement when nothing else requires it; no external HTTP/2 replacement package is added.
+- [x] The full test suite, race test suite, and Makefile build pass, and the h2c deprecation diagnostic is gone.
+
+## Comments
+
+Implemented on integration branch `feat/nauthd-runtime-cleanup` (commit `ba0a89d`, merged via integration branch). Production/test code uses Go `net/http` protocol settings (`SetHTTP1`, `SetHTTP2`, `SetUnencryptedHTTP2`); `go.mod` drops direct `golang.org/x/net`. The h2c/HTTP1 protocol test drives the full `app.Run` path on a real TCP listener using stdlib client transports. Acceptance criteria verified with `go test ./...`, `go test -race ./...`, `go vet ./...`, `gofmt -l .`, and `make build`; code review fixes applied in `38d262b`. Ticket closed.

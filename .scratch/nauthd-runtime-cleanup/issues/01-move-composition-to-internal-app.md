@@ -4,11 +4,15 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `cmd/nauthd` only parses arguments, handles pflag help and `--version`, validates CLI-only flags, wraps process signals and exit codes, and delegates to `internal/app`; it does not directly wire Sources, the Ruleset store, the authorize use case, Refresh, logging, handler construction, server setup, or shutdown.
-- [ ] `internal/app` owns config loading and listen override application, dry-run handling, logger construction, Source and initial Ruleset assembly, store/authorize/refresh wiring, background Refresh startup, handler construction, listener and server setup, serving, graceful shutdown, and test-sources mode.
-- [ ] The application package exposes a narrow options-and-run surface carrying config path, listen override, log level/format choices including whether the log-level flag was explicitly set, dry-run mode, and test-sources mode, with run taking a context and output writers and returning an exit code.
-- [ ] pflag help, `--version`, invalid flag values, missing or invalid config, dry-run, test-sources, logging output, listen override, and graceful shutdown preserve their existing exit codes and stdout/stderr behavior.
-- [ ] Composition and behavior tests for the assembled HTTP interface, Sources, Refresh, retries and TLS, bandage parsing, Decisions, logging, operator modes that exercise composition, and graceful shutdown live with `internal/app` and pass using the existing high-level seams; CLI-focused tests remain in the CLI package and avoid application composition internals.
-- [ ] The full test suite, race test suite, and Makefile build pass with no behavior changes to the auth contract, Source formats, Reason rules, Whitelist, Reject reason, Refresh semantics, nginx example, or application identity.
+- [x] `cmd/nauthd` only parses arguments, handles pflag help and `--version`, validates CLI-only flags, wraps process signals and exit codes, and delegates to `internal/app`; it does not directly wire Sources, the Ruleset store, the authorize use case, Refresh, logging, handler construction, server setup, or shutdown.
+- [x] `internal/app` owns config loading and listen override application, dry-run handling, logger construction, Source and initial Ruleset assembly, store/authorize/refresh wiring, background Refresh startup, handler construction, listener and server setup, serving, graceful shutdown, and test-sources mode.
+- [x] The application package exposes a narrow options-and-run surface carrying config path, listen override, log level/format choices including whether the log-level flag was explicitly set, dry-run mode, and test-sources mode, with run taking a context and output writers and returning an exit code.
+- [x] pflag help, `--version`, invalid flag values, missing or invalid config, dry-run, test-sources, logging output, listen override, and graceful shutdown preserve their existing exit codes and stdout/stderr behavior.
+- [x] Composition and behavior tests for the assembled HTTP interface, Sources, Refresh, retries and TLS, bandage parsing, Decisions, logging, operator modes that exercise composition, and graceful shutdown live with `internal/app` and pass using the existing high-level seams; CLI-focused tests remain in the CLI package and avoid application composition internals.
+- [x] The full test suite, race test suite, and Makefile build pass with no behavior changes to the auth contract, Source formats, Reason rules, Whitelist, Reject reason, Refresh semantics, nginx example, or application identity.
+
+## Comments
+
+Implemented on integration branch `feat/nauthd-runtime-cleanup` (commit `f34f1d5`, merged via integration branch). Acceptance criteria verified with `go test ./...`, `go test -race ./...`, `go vet ./...`, `gofmt -l .`, and `make build`; code review fixes applied in `38d262b`. Ticket closed.
