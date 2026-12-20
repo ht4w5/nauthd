@@ -144,6 +144,46 @@ func TestDecodeExampleConfig(t *testing.T) {
 	if len(cfg.Sources) == 0 {
 		t.Fatal("example config has no sources")
 	}
+	if cfg.Server.Listen == "" || cfg.Server.MaxRejectReasonBytes <= 0 {
+		t.Fatalf("example server settings incomplete: %+v", cfg.Server)
+	}
+	if cfg.Log.Level == "" || cfg.Log.Output == "" {
+		t.Fatalf("example log settings incomplete: %+v", cfg.Log)
+	}
+	if cfg.Refresh.Interval <= 0 || cfg.Refresh.HTTP.Timeout <= 0 ||
+		cfg.Refresh.HTTP.MaxBytes <= 0 || cfg.Refresh.HTTP.UserAgent == "" {
+		t.Fatalf("example refresh settings incomplete: %+v", cfg.Refresh)
+	}
+	if len(cfg.Whitelist.CIDRs) == 0 {
+		t.Fatal("example config has no whitelist CIDRs")
+	}
+	var hasInline, hasSimple, hasBandage, hasTLS, hasReasonPolicy, hasSourceOverride bool
+	for _, src := range cfg.Sources {
+		switch src.Type {
+		case "inline":
+			hasInline = true
+		case "http":
+			switch src.Format {
+			case "simple":
+				hasSimple = true
+			case "bandage-v0":
+				hasBandage = true
+			}
+			if src.TLS != nil && src.TLS.CACert != "" && src.TLS.Cert != "" && src.TLS.Key != "" {
+				hasTLS = true
+			}
+			if src.MaxBytes != nil && src.Timeout != nil && src.Retries != nil {
+				hasSourceOverride = true
+			}
+		}
+		if src.ReasonRegex != "" && src.ReasonFallback != nil && *src.ReasonFallback != "" {
+			hasReasonPolicy = true
+		}
+	}
+	if !hasInline || !hasSimple || !hasBandage || !hasTLS || !hasReasonPolicy || !hasSourceOverride {
+		t.Fatalf("example config coverage incomplete: inline=%t simple=%t bandage=%t tls=%t reasonPolicy=%t sourceOverride=%t",
+			hasInline, hasSimple, hasBandage, hasTLS, hasReasonPolicy, hasSourceOverride)
+	}
 }
 
 func TestDecodeRejectsUnknownKeys(t *testing.T) {

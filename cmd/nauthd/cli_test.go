@@ -56,6 +56,17 @@ func TestHelpFlagUsesPflagBuiltInHelp(t *testing.T) {
 	}
 }
 
+func TestExampleConfigDryRunSucceeds(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), []string{"--config", "../../config.example.yaml", "--dry-run"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	if stdout.Len() != 0 || stderr.Len() != 0 {
+		t.Fatalf("dry-run output stdout=%q stderr=%q, want empty", stdout.String(), stderr.String())
+	}
+}
+
 func TestCLIInvalidFlagsAndMissingDefaultConfig(t *testing.T) {
 	t.Run("invalid log format", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer

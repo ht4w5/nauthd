@@ -1,14 +1,69 @@
+# Example nauthd configuration.
+#
+# All fields are shown below. Every key is validated strictly; unknown keys are
+# rejected. Run `nauthd --config config.example.yaml --dry-run` to validate
+# without starting the server or fetching any HTTP Sources.
+#
+# TLS certificate files are not read during --dry-run or config validation;
+# replace the example paths with real files before running the daemon.
+
 server:
   listen: "0.0.0.0:8080"
+  # Upper bound for the Nauthd-Reject-Reason response header (default 2048).
   max_reject_reason_bytes: 2048
 
 log:
-  level: info
-  output: stderr
+  level: info          # debug | info | warn | error
+  output: stderr       # stderr | stdout | a file path
+
+refresh:
+  interval: 60s
+  http:
+    timeout: 10s
+    retries: 2         # extra attempts after the first attempt
+    max_bytes: 8388608 # 8 MiB per-fetch size limit
+    # Defaults to the nauthd application identity User-Agent when omitted or empty.
+    user_agent: "nauthd-example/1.0"
+
+whitelist:
+  cidrs:
+    - "10.0.0.0/8"
+    - "192.168.0.0/16"
+    - "2001:db8:ffff::/48"
 
 sources:
+  # HTTP Source in the simple wire format. Non-200, redirects, invalid JSON,
+  # oversized payloads, and malformed payload shapes fail the Refresh.
+  - name: upstream-simple
+    type: http
+    format: simple
+    url: "https://acl-a.example/report.json"
+    max_bytes: 8388608
+    timeout: 15s
+    retries: 3
+    reason_regex: '^[a-z0-9._-]+$'
+    reason_fallback: "invalid-reason"
+
+  # HTTP Source in the bandage-v0 wire format with optional mTLS settings.
+  # ca_cert alone is valid; cert and key must be provided together; omit tls
+  # entirely for plain system-root HTTPS, or use http:// only without tls.
+  - name: upstream-bandage
+    type: http
+    format: bandage-v0
+    url: "https://acl-b.example/reports.json"
+    reason_regex: '^[a-z0-9._-]+$'
+    reason_fallback: "invalid-reason"
+    tls:
+      ca_cert: "/etc/nauthd/ca.pem"
+      cert: "/etc/nauthd/client.pem"
+      key: "/etc/nauthd/client.key"
+
+  # Inline Source with static CIDR and exact User-Agent Rules. Each entry has
+  # exactly one of cidr or user_agent and its own reason.
   - name: static-block
     type: inline
     entries:
       - cidr: "203.0.113.0/24"
         reason: "static-cidr-block"
+      - user_agent: "BadBot/1.0"
+        reason: "static-ua-block"

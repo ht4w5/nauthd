@@ -1,0 +1,93 @@
+# Example standalone nginx configuration protecting a backend with nauthd.
+#
+# nauthd is called as an auth_request subrequest over HTTP/2 (h2c on the local
+# loopback link). nginx sends the Client identity explicitly through
+# Nauthd-Real-IP and Nauthd-User-Agent, ignores the request body, and allows
+# the request when nauthd is unreachable (fail-open).
+#
+# Paths are relative to the nginx prefix (-p), so this file can be tested and
+# run with a writable temporary prefix as a non-root user:
+#
+#   prefix=$(mktemp -d)
+#   nginx -t -p "$prefix" -c "$PWD/deploy/nginx.conf.example" -e "$prefix/error.log"
+#   nginx -p "$prefix" -c "$PWD/deploy/nginx.conf.example" -e "$prefix/error.log"
+#
+# For a distribution nginx installation, adjust error_log, access_log, pid, and
+# temp paths to the distribution defaults (for example /var/log/nginx,
+# /run/nginx.pid, /var/lib/nginx/tmp), and change listen 18080 to the desired
+# public port (for example 80 or 443 with TLS).
+
+worker_processes auto;
+error_log error.log warn;
+pid nginx.pid;
+
+events {
+    worker_connections 1024;
+}
+
+http {
+    client_body_temp_path client_body_temp;
+    proxy_temp_path proxy_temp;
+    fastcgi_temp_path fastcgi_temp;
+    uwsgi_temp_path uwsgi_temp;
+    scgi_temp_path scgi_temp;
+
+    # The auth subrequest response header is captured into $nauthd_reject_reason
+    # by auth_request_set in the protected location. nginx does not expose the
+    # auth subrequest's $upstream_http_* value directly to the parent request's
+    # access log, so log the captured variable.
+    log_format nauthd '$remote_addr "$request" $status '
+                      'reason="$nauthd_reject_reason"';
+    access_log access.log nauthd;
+
+    upstream nauthd {
+        server 127.0.0.1:8080;
+        keepalive 16;
+    }
+
+    upstream backend {
+        server 127.0.0.1:8081;
+        keepalive 16;
+    }
+
+    server {
+        listen 18080;
+        http2 on;
+        server_name mirror.example;
+
+        # Auth subrequest: 200 = allow, 403 = deny. Any other upstream status
+        # (500, 502, 503, 504, including connection refused or timeout) is
+        # intercepted and redirected to @nauthd_allow, which returns 200 so
+        # auth_request fails open.
+        location = /_nauthd_auth {
+            internal;
+            proxy_pass http://nauthd;
+            proxy_http_version 2;
+            proxy_pass_request_body off;
+            proxy_buffer_size 8k;
+            proxy_set_header Content-Length "";
+            proxy_set_header Nauthd-Real-IP $remote_addr;
+            proxy_set_header Nauthd-User-Agent $http_user_agent;
+            proxy_connect_timeout 1s;
+            proxy_read_timeout 2s;
+
+            proxy_intercept_errors on;
+            error_page 500 502 503 504 = @nauthd_allow;
+        }
+
+        location @nauthd_allow {
+            internal;
+            return 200;
+        }
+
+        location / {
+            auth_request /_nauthd_auth;
+            auth_request_set $nauthd_reject_reason $upstream_http_nauthd_reject_reason;
+            proxy_pass http://backend;
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+        }
+    }
+}
