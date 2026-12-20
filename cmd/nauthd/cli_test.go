@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -82,6 +83,16 @@ func TestCLIInvalidFlagsAndMissingDefaultConfig(t *testing.T) {
 			t.Fatal("expected nonzero exit")
 		}
 	})
+	t.Run("empty listen override", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"--listen", ""}, &stdout, &stderr)
+		if code == 0 {
+			t.Fatal("expected nonzero exit")
+		}
+		if !strings.Contains(stderr.String(), "--listen") {
+			t.Fatalf("stderr = %q, want mention of --listen", stderr.String())
+		}
+	})
 	t.Run("missing default config", func(t *testing.T) {
 		oldDir, err := os.Getwd()
 		if err != nil {
@@ -98,6 +109,82 @@ func TestCLIInvalidFlagsAndMissingDefaultConfig(t *testing.T) {
 		}
 		if !strings.Contains(stderr.String(), "config.yaml") {
 			t.Fatalf("stderr = %q, want mention of default config.yaml", stderr.String())
+		}
+	})
+}
+
+func TestCLIDryRunShortFlagAndTestSourcesDefaultConfig(t *testing.T) {
+	t.Run("short dry-run flag accepts valid config", func(t *testing.T) {
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, "config.yaml")
+		if err := os.WriteFile(cfgPath, []byte(`
+sources:
+  - name: static-block
+    type: inline
+    entries:
+      - cidr: "203.0.113.0/24"
+        reason: "static-cidr-block"
+`), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"-d", "-c", cfgPath}, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0; stderr=%q", code, stderr.String())
+		}
+	})
+
+	t.Run("missing default config exits nonzero", func(t *testing.T) {
+		oldDir, err := os.Getwd()
+		if err != nil {
+			t.Fatalf("getwd: %v", err)
+		}
+		if err := os.Chdir(t.TempDir()); err != nil {
+			t.Fatalf("chdir: %v", err)
+		}
+		defer os.Chdir(oldDir)
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"--dry-run"}, &stdout, &stderr)
+		if code == 0 {
+			t.Fatal("expected nonzero exit for missing ./config.yaml")
+		}
+		if !strings.Contains(stderr.String(), "config.yaml") {
+			t.Fatalf("stderr = %q, want mention of config.yaml", stderr.String())
+		}
+	})
+
+	t.Run("test-sources default config path delegates to app", func(t *testing.T) {
+		oldDir, err := os.Getwd()
+		if err != nil {
+			t.Fatalf("getwd: %v", err)
+		}
+		dir := t.TempDir()
+		if err := os.Chdir(dir); err != nil {
+			t.Fatalf("chdir: %v", err)
+		}
+		defer os.Chdir(oldDir)
+		if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(`
+server:
+  listen: "127.0.0.1:0"
+log:
+  level: error
+  output: stderr
+sources:
+  - name: static-block
+    type: inline
+    entries:
+      - cidr: "203.0.113.0/24"
+        reason: "static-cidr-block"
+`), 0o600); err != nil {
+			t.Fatalf("write default config: %v", err)
+		}
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"--test-sources"}, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0; stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
+		if !strings.Contains(stdout.String(), "source static-block: rules=1 skipped=0") {
+			t.Fatalf("stdout = %q, want default config source result", stdout.String())
 		}
 	})
 }

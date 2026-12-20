@@ -1,0 +1,136 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	stdhttp "net/http"
+	"net/netip"
+
+	"github.com/rs/zerolog"
+	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/h2c"
+
+	"github.com/ht4w5/nauthd/internal/app/authorize"
+	"github.com/ht4w5/nauthd/internal/app/refresh"
+	"github.com/ht4w5/nauthd/internal/app/store"
+	"github.com/ht4w5/nauthd/internal/domain/acl"
+	"github.com/ht4w5/nauthd/internal/identity"
+	"github.com/ht4w5/nauthd/internal/infra/aclsource"
+	"github.com/ht4w5/nauthd/internal/infra/config"
+	infrahttp "github.com/ht4w5/nauthd/internal/infra/http"
+)
+
+func newHandler(cfg *config.Config, logger zerolog.Logger) (stdhttp.Handler, error) {
+	return newHandlerContext(context.Background(), cfg, logger)
+}
+
+func newHandlerContext(ctx context.Context, cfg *config.Config, logger zerolog.Logger) (stdhttp.Handler, error) {
+	sources, initialRules, err := buildSources(cfg, logger)
+	if err != nil {
+		return nil, err
+	}
+	whitelist := make([]netip.Prefix, 0, len(cfg.Whitelist.CIDRs))
+	for i, raw := range cfg.Whitelist.CIDRs {
+		prefix, err := acl.ParsePrefix(raw)
+		if err != nil {
+			return nil, fmt.Errorf("whitelist.cidrs[%d]: %w", i, err)
+		}
+		whitelist = append(whitelist, prefix)
+	}
+	ruleset := acl.NewRuleset(initialRules, whitelist, cfg.Server.MaxRejectReasonBytes)
+	st := store.New(ruleset)
+	authz := authorize.New(st)
+	handler := infrahttp.NewHandler(authz)
+	refreshSvc := refresh.New(st, refresh.Config{
+		Sources:              sources,
+		Whitelist:            whitelist,
+		MaxRejectReasonBytes: cfg.Server.MaxRejectReasonBytes,
+		Interval:             cfg.Refresh.Interval,
+		Logger:               logger,
+	})
+	go refreshSvc.Run(ctx)
+	logger.Debug().Int("rules", len(initialRules)).Msg("initialized ruleset")
+	return h2c.NewHandler(handler, &http2.Server{}), nil
+}
+
+func buildSources(cfg *config.Config, logger zerolog.Logger) ([]refresh.Source, []acl.Rule, error) {
+	sources := make([]refresh.Source, 0, len(cfg.Sources))
+	initialRules := make([]acl.Rule, 0)
+	for i := range cfg.Sources {
+		src, rules, err := buildSource(cfg, &cfg.Sources[i], logger)
+		if err != nil {
+			return nil, nil, err
+		}
+		initialRules = append(initialRules, rules...)
+		sources = append(sources, src)
+	}
+	return sources, initialRules, nil
+}
+
+func newSource(cfg *config.Config, srcCfg *config.SourceConfig) (refresh.Source, error) {
+	switch srcCfg.Type {
+	case "inline":
+		rules := make([]aclsource.InlineRule, 0, len(srcCfg.Entries))
+		for _, rule := range srcCfg.Entries {
+			rules = append(rules, aclsource.InlineRule{
+				CIDR:      rule.CIDR,
+				UserAgent: rule.UserAgent,
+				Reason:    rule.Reason,
+			})
+		}
+		src, err := aclsource.NewInlineSource(srcCfg.Name, srcCfg.ReasonRegex, srcCfg.ReasonFallback, rules)
+		if err != nil {
+			return nil, err
+		}
+		return src, nil
+	case "http":
+		userAgent := cfg.Refresh.HTTP.UserAgent
+		if userAgent == "" {
+			userAgent = identity.UserAgent()
+		}
+		var tlsCfg *aclsource.TLSConfig
+		if srcCfg.TLS != nil {
+			tlsCfg = &aclsource.TLSConfig{
+				CACert: srcCfg.TLS.CACert,
+				Cert:   srcCfg.TLS.Cert,
+				Key:    srcCfg.TLS.Key,
+			}
+		}
+		src, err := aclsource.NewHTTPSource(aclsource.HTTPSourceConfig{
+			Name:           srcCfg.Name,
+			URL:            srcCfg.URL,
+			Format:         srcCfg.Format,
+			Timeout:        cfg.EffectiveTimeout(srcCfg),
+			Retries:        cfg.EffectiveRetries(srcCfg),
+			MaxBytes:       cfg.EffectiveMaxBytes(srcCfg),
+			UserAgent:      userAgent,
+			ReasonRegex:    srcCfg.ReasonRegex,
+			ReasonFallback: srcCfg.ReasonFallback,
+			TLS:            tlsCfg,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return src, nil
+	default:
+		return nil, fmt.Errorf("source %q: unsupported type %q", srcCfg.Name, srcCfg.Type)
+	}
+}
+
+func buildSource(cfg *config.Config, srcCfg *config.SourceConfig, logger zerolog.Logger) (refresh.Source, []acl.Rule, error) {
+	src, err := newSource(cfg, srcCfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	if srcCfg.Type != "inline" {
+		return src, nil, nil
+	}
+	result, err := src.Load(context.Background())
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, warning := range result.Warnings {
+		logger.Warn().Str("source", srcCfg.Name).Msg(warning)
+	}
+	return src, result.Rules, nil
+}

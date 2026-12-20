@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"bytes"
@@ -351,7 +351,7 @@ func TestGracefulShutdownDrainsInFlightRequests(t *testing.T) {
 	}
 }
 
-func TestCLIListenOverrideAndLogOutput(t *testing.T) {
+func TestRunListenOverrideAndLogOutput(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -379,7 +379,12 @@ sources:
 	var stdout, stderr bytes.Buffer
 	exitCh := make(chan int, 1)
 	go func() {
-		exitCh <- run(ctx, []string{"--config", cfgPath, "--listen", addr}, &stdout, &stderr)
+		exitCh <- Run(ctx, Options{
+			ConfigPath: cfgPath,
+			Listen:     addr,
+			LogLevel:   "info",
+			LogFormat:  "json",
+		}, &stdout, &stderr)
 	}()
 
 	var res authResult

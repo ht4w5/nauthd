@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"bytes"
@@ -7,17 +7,23 @@ import (
 	"io"
 	stdhttp "net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 )
 
-func runCLI(t *testing.T, args ...string) (int, string, string) {
+func defaultOptions(configPath string) Options {
+	return Options{
+		ConfigPath: configPath,
+		LogLevel:   "info",
+		LogFormat:  "json",
+	}
+}
+
+func runApp(t *testing.T, opts Options) (int, string, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code := run(context.Background(), args, &stdout, &stderr)
+	code := Run(context.Background(), opts, &stdout, &stderr)
 	return code, stdout.String(), stderr.String()
 }
 
@@ -53,48 +59,15 @@ sources:
     url: %q
 `, source.URL, source.URL))
 
-	code, stdout, stderr := runCLI(t, "--config", cfgPath, "--dry-run")
+	opts := defaultOptions(cfgPath)
+	opts.DryRun = true
+	code, stdout, stderr := runApp(t, opts)
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0; stdout=%q stderr=%q", code, stdout, stderr)
 	}
 	if got := hits.Load(); got != 0 {
 		t.Fatalf("source hits = %d, want 0 during dry-run", got)
 	}
-}
-
-func TestDryRunShortFlagAndMissingDefaultConfig(t *testing.T) {
-	t.Run("short flag accepts valid config", func(t *testing.T) {
-		cfgPath := writeConfig(t, `
-sources:
-  - name: static-block
-    type: inline
-    entries:
-      - cidr: "203.0.113.0/24"
-        reason: "static-cidr-block"
-`)
-		code, _, stderr := runCLI(t, "-d", "-c", cfgPath)
-		if code != 0 {
-			t.Fatalf("exit code = %d, want 0; stderr=%q", code, stderr)
-		}
-	})
-
-	t.Run("missing default config exits nonzero", func(t *testing.T) {
-		oldDir, err := os.Getwd()
-		if err != nil {
-			t.Fatalf("getwd: %v", err)
-		}
-		if err := os.Chdir(t.TempDir()); err != nil {
-			t.Fatalf("chdir: %v", err)
-		}
-		defer os.Chdir(oldDir)
-		code, _, stderr := runCLI(t, "--dry-run")
-		if code == 0 {
-			t.Fatal("expected nonzero exit for missing ./config.yaml")
-		}
-		if !strings.Contains(stderr, "config.yaml") {
-			t.Fatalf("stderr = %q, want mention of config.yaml", stderr)
-		}
-	})
 }
 
 func TestDryRunRejectsInvalidConfig(t *testing.T) {
@@ -122,7 +95,9 @@ sources:
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfgPath := writeConfig(t, tt.yaml)
-			code, _, stderr := runCLI(t, "--config", cfgPath, "--dry-run")
+			opts := defaultOptions(cfgPath)
+			opts.DryRun = true
+			code, _, stderr := runApp(t, opts)
 			if code == 0 {
 				t.Fatal("expected nonzero exit")
 			}
@@ -191,7 +166,9 @@ sources:
     url: %q
 `, simpleSource.URL, bandageSource.URL))
 
-	code, stdout, stderr := runCLI(t, "--test-sources", "--config", cfgPath)
+	opts := defaultOptions(cfgPath)
+	opts.TestSources = true
+	code, stdout, stderr := runApp(t, opts)
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0; stdout=%q stderr=%q", code, stdout, stderr)
 	}
@@ -241,7 +218,9 @@ sources:
     url: %q
 `, badSource.URL, goodSource.URL))
 
-		code, stdout, stderr := runCLI(t, "-t", "-c", cfgPath)
+		opts := defaultOptions(cfgPath)
+		opts.TestSources = true
+		code, stdout, stderr := runApp(t, opts)
 		if code == 0 {
 			t.Fatal("expected nonzero exit")
 		}
@@ -279,7 +258,9 @@ sources:
     url: %q
 `, source.URL))
 
-		code, stdout, stderr := runCLI(t, "--test-sources", "--config", cfgPath)
+		opts := defaultOptions(cfgPath)
+		opts.TestSources = true
+		code, stdout, stderr := runApp(t, opts)
 		if code == 0 {
 			t.Fatal("expected nonzero exit for all-skipped source")
 		}
@@ -321,7 +302,9 @@ sources:
     url: %q
 `, source.URL))
 
-	code, stdout, stderr := runCLI(t, "--test-sources", "--config", cfgPath)
+	opts := defaultOptions(cfgPath)
+	opts.TestSources = true
+	code, stdout, stderr := runApp(t, opts)
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0; stdout=%q stderr=%q", code, stdout, stderr)
 	}
@@ -357,7 +340,9 @@ sources:
     tls:
       ca_cert: %q
 `, tlsSource.URL, caPath))
-		code, stdout, stderr := runCLI(t, "--test-sources", "--config", cfgPath)
+		opts := defaultOptions(cfgPath)
+		opts.TestSources = true
+		code, stdout, stderr := runApp(t, opts)
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0; stdout=%q stderr=%q", code, stdout, stderr)
 		}
@@ -365,38 +350,4 @@ sources:
 			t.Fatalf("stdout = %q, want tls source success", stdout)
 		}
 	})
-}
-
-func TestTestSourcesDefaultConfigPath(t *testing.T) {
-	oldDir, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	dir := t.TempDir()
-	if err := os.Chdir(dir); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
-	defer os.Chdir(oldDir)
-	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(`
-server:
-  listen: "127.0.0.1:0"
-log:
-  level: error
-  output: stderr
-sources:
-  - name: static-block
-    type: inline
-    entries:
-      - cidr: "203.0.113.0/24"
-        reason: "static-cidr-block"
-`), 0o600); err != nil {
-		t.Fatalf("write default config: %v", err)
-	}
-	code, stdout, stderr := runCLI(t, "--test-sources")
-	if code != 0 {
-		t.Fatalf("exit code = %d, want 0; stdout=%q stderr=%q", code, stdout, stderr)
-	}
-	if !strings.Contains(stdout, "source static-block: rules=1 skipped=0") {
-		t.Fatalf("stdout = %q, want default config source result", stdout)
-	}
 }
