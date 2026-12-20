@@ -453,3 +453,52 @@ sources:
 		t.Fatalf("default effective retries = %d, want 3", got)
 	}
 }
+
+func TestDecodeHTTPSourceTLSValidation(t *testing.T) {
+	base := func(tlsBlock string) string {
+		return fmt.Sprintf(`
+sources:
+  - name: remote-tls
+    type: http
+    format: simple
+    url: "https://acl.example/report.json"
+%s`, tlsBlock)
+	}
+
+	accepted := []struct {
+		name string
+		yaml string
+	}{
+		{name: "https without tls", yaml: base("")},
+		{name: "https with ca_cert only", yaml: base("    tls:\n      ca_cert: \"/tmp/ca.pem\"\n")},
+		{name: "https with cert and key", yaml: base("    tls:\n      cert: \"/tmp/client.pem\"\n      key: \"/tmp/client.key\"\n")},
+		{name: "https with all tls fields", yaml: base("    tls:\n      ca_cert: \"/tmp/ca.pem\"\n      cert: \"/tmp/client.pem\"\n      key: \"/tmp/client.key\"\n")},
+		{name: "https with empty tls block", yaml: base("    tls: {}\n")},
+		{name: "http without tls", yaml: strings.Replace(base(""), "https://", "http://", 1)},
+	}
+	for _, tt := range accepted {
+		t.Run("accept "+tt.name, func(t *testing.T) {
+			if _, err := decode(t, tt.yaml); err != nil {
+				t.Fatalf("Decode() error = %v, want nil", err)
+			}
+		})
+	}
+
+	rejected := []struct {
+		name string
+		yaml string
+	}{
+		{name: "cert without key", yaml: base("    tls:\n      cert: \"/tmp/client.pem\"\n")},
+		{name: "key without cert", yaml: base("    tls:\n      key: \"/tmp/client.key\"\n")},
+		{name: "unknown tls field", yaml: base("    tls:\n      bogus: \"value\"\n")},
+		{name: "tls on http url", yaml: strings.Replace(base("    tls:\n      ca_cert: \"/tmp/ca.pem\"\n"), "https://", "http://", 1)},
+		{name: "empty tls block on http url", yaml: strings.Replace(base("    tls: {}\n"), "https://", "http://", 1)},
+	}
+	for _, tt := range rejected {
+		t.Run("reject "+tt.name, func(t *testing.T) {
+			if _, err := decode(t, tt.yaml); err == nil {
+				t.Fatal("expected config error")
+			}
+		})
+	}
+}

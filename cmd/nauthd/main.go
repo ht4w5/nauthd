@@ -240,15 +240,25 @@ func buildSources(cfg *config.Config, logger zerolog.Logger) ([]refresh.Source, 
 			if userAgent == "" {
 				userAgent = identity.UserAgent()
 			}
+			var tlsCfg *aclsource.TLSConfig
+			if srcCfg.TLS != nil {
+				tlsCfg = &aclsource.TLSConfig{
+					CACert: srcCfg.TLS.CACert,
+					Cert:   srcCfg.TLS.Cert,
+					Key:    srcCfg.TLS.Key,
+				}
+			}
 			src, err := aclsource.NewHTTPSource(aclsource.HTTPSourceConfig{
 				Name:           srcCfg.Name,
 				URL:            srcCfg.URL,
 				Format:         srcCfg.Format,
 				Timeout:        cfg.EffectiveTimeout(srcCfg),
+				Retries:        cfg.EffectiveRetries(srcCfg),
 				MaxBytes:       cfg.EffectiveMaxBytes(srcCfg),
 				UserAgent:      userAgent,
 				ReasonRegex:    srcCfg.ReasonRegex,
 				ReasonFallback: srcCfg.ReasonFallback,
+				TLS:            tlsCfg,
 			})
 			if err != nil {
 				return nil, nil, err

@@ -270,6 +270,18 @@ func validateInlineSource(src *SourceConfig) error {
 	return nil
 }
 
+func validateTLSConfig(parsedURL *url.URL, tlsCfg *TLSConfig) error {
+	if parsedURL.Scheme != "https" {
+		return fmt.Errorf("tls is only allowed with an https url")
+	}
+	hasCert := strings.TrimSpace(tlsCfg.Cert) != ""
+	hasKey := strings.TrimSpace(tlsCfg.Key) != ""
+	if hasCert != hasKey {
+		return fmt.Errorf("tls.cert and tls.key must be provided together")
+	}
+	return nil
+}
+
 func validateHTTPSource(src *SourceConfig) error {
 	if strings.TrimSpace(src.URL) == "" {
 		return fmt.Errorf("url is required")
@@ -292,7 +304,9 @@ func validateHTTPSource(src *SourceConfig) error {
 		return fmt.Errorf("http source forbids entries")
 	}
 	if src.TLS != nil {
-		return fmt.Errorf("tls is not supported")
+		if err := validateTLSConfig(parsed, src.TLS); err != nil {
+			return err
+		}
 	}
 	if src.MaxBytes < 0 {
 		return fmt.Errorf("max_bytes must be positive")
