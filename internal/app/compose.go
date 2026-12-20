@@ -7,8 +7,6 @@ import (
 	"net/netip"
 
 	"github.com/rs/zerolog"
-	"golang.org/x/net/http2"
-	"golang.org/x/net/http2/h2c"
 
 	"github.com/ht4w5/nauthd/internal/app/authorize"
 	"github.com/ht4w5/nauthd/internal/app/refresh"
@@ -50,7 +48,7 @@ func newHandlerContext(ctx context.Context, cfg *config.Config, logger zerolog.L
 	})
 	go refreshSvc.Run(ctx)
 	logger.Debug().Int("rules", len(initialRules)).Msg("initialized ruleset")
-	return h2c.NewHandler(handler, &http2.Server{}), nil
+	return handler, nil
 }
 
 func buildSources(cfg *config.Config, logger zerolog.Logger) ([]refresh.Source, []acl.Rule, error) {

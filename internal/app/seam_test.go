@@ -3,7 +3,6 @@ package app
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
@@ -17,7 +16,6 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	"golang.org/x/net/http2"
 
 	"github.com/ht4w5/nauthd/internal/domain/acl"
 	"github.com/ht4w5/nauthd/internal/infra/config"
@@ -42,6 +40,28 @@ func loadConfig(t *testing.T, contents string) *config.Config {
 	return cfg
 }
 
+func startTCPServer(t *testing.T, cfg *config.Config) string {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	handler, err := newHandlerContext(ctx, cfg, zerolog.Nop())
+	if err != nil {
+		t.Fatalf("new handler: %v", err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	srv := newServer(handler)
+	go func() {
+		_ = srv.Serve(ln)
+	}()
+	t.Cleanup(func() {
+		_ = srv.Close()
+	})
+	return "http://" + ln.Addr().String()
+}
+
 func startSeam(t *testing.T, cfg *config.Config) *httptest.Server {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -57,6 +77,7 @@ func startSeam(t *testing.T, cfg *config.Config) *httptest.Server {
 
 type authResult struct {
 	status       int
+	protoMajor   int
 	rejectReason string
 	reasonValues []string
 	body         string
@@ -95,6 +116,7 @@ func requestAuth(t *testing.T, client *stdhttp.Client, method, url string, ip, u
 	}
 	return authResult{
 		status:       resp.StatusCode,
+		protoMajor:   resp.ProtoMajor,
 		rejectReason: resp.Header.Get("Nauthd-Reject-Reason"),
 		reasonValues: resp.Header.Values("Nauthd-Reject-Reason"),
 		body:         string(rawBody),
@@ -254,41 +276,50 @@ sources:
 	}
 }
 
-func TestH2CRequestHandling(t *testing.T) {
-	srv := startSeam(t, loadConfig(t, inlineCIDRConfig))
-	dialer := &net.Dialer{Timeout: 2 * time.Second}
-	tr := &http2.Transport{
-		AllowHTTP: true,
-		DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
-			return dialer.DialContext(ctx, network, addr)
-		},
-	}
-	client := &stdhttp.Client{Transport: tr}
-	defer tr.CloseIdleConnections()
+func TestServerServesHTTP1AndUnencryptedHTTP2(t *testing.T) {
+	baseURL := startTCPServer(t, loadConfig(t, inlineCIDRConfig))
 
-	req, err := stdhttp.NewRequest("GET", srv.URL+"/any/path", nil)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	req.Header.Set("Nauthd-Real-IP", "203.0.113.9")
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatalf("h2c request: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.ProtoMajor != 2 {
-		t.Fatalf("proto major = %d, want 2", resp.ProtoMajor)
-	}
-	if resp.StatusCode != 403 {
-		t.Fatalf("status = %d, want 403", resp.StatusCode)
-	}
-	if got := resp.Header.Get("Nauthd-Reject-Reason"); got != "static-cidr-block" {
-		t.Fatalf("reject reason = %q, want static-cidr-block", got)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	if len(body) != 0 {
-		t.Fatalf("body = %q, want empty", body)
-	}
+	t.Run("unencrypted HTTP/2", func(t *testing.T) {
+		protocols := new(stdhttp.Protocols)
+		protocols.SetUnencryptedHTTP2(true)
+		tr := &stdhttp.Transport{Protocols: protocols}
+		defer tr.CloseIdleConnections()
+
+		res := requestAuth(t, &stdhttp.Client{Transport: tr}, "GET", baseURL+"/any/path", "203.0.113.9", "")
+		if res.protoMajor != 2 {
+			t.Fatalf("proto major = %d, want 2", res.protoMajor)
+		}
+		if res.status != 403 {
+			t.Fatalf("status = %d, want 403", res.status)
+		}
+		if res.rejectReason != "static-cidr-block" {
+			t.Fatalf("reject reason = %q, want static-cidr-block", res.rejectReason)
+		}
+		if res.body != "" {
+			t.Fatalf("body = %q, want empty", res.body)
+		}
+	})
+
+	t.Run("HTTP/1.1", func(t *testing.T) {
+		protocols := new(stdhttp.Protocols)
+		protocols.SetHTTP1(true)
+		tr := &stdhttp.Transport{Protocols: protocols}
+		defer tr.CloseIdleConnections()
+
+		res := requestAuth(t, &stdhttp.Client{Transport: tr}, "GET", baseURL+"/any/path", "203.0.113.9", "")
+		if res.protoMajor != 1 {
+			t.Fatalf("proto major = %d, want 1", res.protoMajor)
+		}
+		if res.status != 403 {
+			t.Fatalf("status = %d, want 403", res.status)
+		}
+		if res.rejectReason != "static-cidr-block" {
+			t.Fatalf("reject reason = %q, want static-cidr-block", res.rejectReason)
+		}
+		if res.body != "" {
+			t.Fatalf("body = %q, want empty", res.body)
+		}
+	})
 }
 
 func TestGracefulShutdownDrainsInFlightRequests(t *testing.T) {
