@@ -19,15 +19,20 @@ import (
 )
 
 func newHandlerContext(ctx context.Context, cfg *config.Config, logger zerolog.Logger) (stdhttp.Handler, error) {
+	handler, _, err := newHandlerWithStore(ctx, cfg, logger)
+	return handler, err
+}
+
+func newHandlerWithStore(ctx context.Context, cfg *config.Config, logger zerolog.Logger) (stdhttp.Handler, *store.Store, error) {
 	sources, initialRules, err := buildSources(cfg, logger)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	whitelist := make([]netip.Prefix, 0, len(cfg.Whitelist.CIDRs))
 	for i, raw := range cfg.Whitelist.CIDRs {
 		prefix, err := acl.ParsePrefix(raw)
 		if err != nil {
-			return nil, fmt.Errorf("whitelist.cidrs[%d]: %w", i, err)
+			return nil, nil, fmt.Errorf("whitelist.cidrs[%d]: %w", i, err)
 		}
 		whitelist = append(whitelist, prefix)
 	}
@@ -44,7 +49,7 @@ func newHandlerContext(ctx context.Context, cfg *config.Config, logger zerolog.L
 	})
 	go refreshSvc.Run(ctx)
 	logger.Debug().Int("rules", len(initialRules)).Msg("initialized ruleset")
-	return handler, nil
+	return handler, st, nil
 }
 
 func buildSources(cfg *config.Config, logger zerolog.Logger) ([]refresh.Source, []acl.Rule, error) {

@@ -57,7 +57,7 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) int {
 		return runTestSources(ctx, cfg, logger, stdout, stderr)
 	}
 
-	handler, err := newHandlerContext(ctx, cfg, logger)
+	handler, rulesetStore, err := newHandlerWithStore(ctx, cfg, logger)
 	if err != nil {
 		logger.Error().Err(err).Msg("initialize handler failed")
 		fmt.Fprintf(stderr, "%v\n", err)
@@ -80,7 +80,7 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) int {
 		if err != nil {
 			logger.Error().Err(err).Str("listen", cfg.Admin.Listen).Msg("admin listen failed")
 		} else {
-			adminSrv := &stdhttp.Server{Handler: admin.NewHandler(metricsRegistry)}
+			adminSrv := &stdhttp.Server{Handler: admin.NewHandler(metricsRegistry, rulesetStore)}
 			adminCtx, adminCancel = context.WithCancel(ctx)
 			adminDone = make(chan struct{})
 			go func() {

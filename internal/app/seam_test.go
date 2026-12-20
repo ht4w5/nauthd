@@ -157,6 +157,7 @@ func freeAddr(t *testing.T) string {
 type adminResult struct {
 	status      int
 	contentType string
+	allow       string
 	body        string
 }
 
@@ -178,12 +179,14 @@ func requestAdmin(t *testing.T, method, url string) adminResult {
 	return adminResult{
 		status:      resp.StatusCode,
 		contentType: resp.Header.Get("Content-Type"),
+		allow:       resp.Header.Get("Allow"),
 		body:        string(rawBody),
 	}
 }
 
 func (a *runningApp) stop(t *testing.T) {
 	t.Helper()
+	stdhttp.DefaultClient.CloseIdleConnections()
 	a.cancel()
 	select {
 	case code := <-a.exitCh:
