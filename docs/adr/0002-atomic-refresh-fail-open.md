@@ -1,0 +1,5 @@
+# All-or-nothing refresh with last-good serving and fail-open at nginx
+
+ACL rules are fetched periodically from external sources. We decided that a refresh fetches, parses, and merges every source into one immutable ruleset and swaps it in atomically; any source or transport failure aborts the entire refresh and the last-good ruleset stays active. At startup nauthd serves the empty ruleset (allow, since rules are a denylist) while the first refresh runs in the background, and if nauthd itself is unavailable nginx falls back to allow-all.
+
+We considered partial refreshes that apply healthy sources while skipping failing ones, and fail-closed behavior at startup or on outages. We rejected partial refresh because it would expose a mix of old and new ACL generations with no single coherent snapshot, and rejected fail-closed because availability of the protected service is prioritized over blocking during control-plane failure. The consequences are deliberate: one persistently failing source freezes updates for all sources, and a nauthd outage allows requests through.

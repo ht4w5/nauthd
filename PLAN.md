@@ -20,23 +20,32 @@ logging, YAML config.
   socket peer, `X-Forwarded-For`, or `X-Real-IP`.
 - `Nauthd-User-Agent` — user agent string, set by nginx (normally `$http_user_agent`).
 
-Bad/missing headers are treated as not-matched → **allow**:
-- Missing or unparseable `Nauthd-Real-IP` → allow immediately (no CIDR/whitelist match
-  attempted).
+**Header parsing:**
+- `Nauthd-Real-IP` is parsed strictly as a single literal IP via `net/netip` after
+  trimming whitespace. Ports, brackets, CIDRs, comma lists, IPv6 zones, and multiple
+  header values are bad. IPv4-mapped IPv6 (`::ffff:a.b.c.d`) is unmapped to IPv4 so it
+  matches IPv4 CIDRs/whitelist.
+- Missing/unparseable/bad `Nauthd-Real-IP` → treated as not-matched → **allow**
+  immediately (no CIDR/whitelist matching attempted).
 - Missing/empty `Nauthd-User-Agent` → treated as empty string (matches no configured
-  non-empty UA; IP rules still apply).
+  non-empty UA; IP rules still apply). Multiple header values: use the combined/first
+  value per Go `Header.Get`; never parse as IP.
+
+**Handler surface:** any HTTP method and any path accepted (nginx `proxy_pass` sends
+whatever); request body ignored.
 
 **Response:**
 - `200` — allow
 - `403` — deny
-- `Nauthd-Reject-Reason: <reason>` — set on `403` only; colon-delimited list of all
-  matching reasons (see §2.4)
+- `Nauthd-Reject-Reason: <reason>` — set on `403` only; deduplicated, sorted,
+  colon-delimited list of matched reasons, bounded by `server.max_reject_reason_bytes`
+  (see §2.4)
 - no response body
 
 **Failure policy:** nauthd always serves with whatever ruleset it currently has (may be
 empty at startup → allow, since rules are a denylist). No initial-fetch gate, no
 fail-closed. If nauthd itself is unreachable, nginx must fall back to allow-all (see
-§5 config).
+§5 config). See `docs/adr/0002-atomic-refresh-fail-open.md`.
 
 ## 2. ACL sources
 
@@ -44,38 +53,57 @@ Every source has:
 - `name` (unique)
 - `type`: `inline` | `http`
 - `format` (http sources only): `simple` | `bandage-v0`
-- `reason_regex` + `reason_regex_fallback` (all types): optional Go RE2 regex each
-  candidate reason must match; if `reason_regex` is set, `reason_regex_fallback` is
-  **required** (validated at config load). Any reason that fails the regex (or is
-  missing/empty when the regex is configured) is replaced by the fallback reason. Rules
-  are never dropped for reason correctness — the entry always lives. Guards the header
-  value against malformed/oversized/injection content.
+- `reason_regex` (optional, all types): Go RE2 regex each candidate reason must also
+  match (narrows built-in validation, never widens it)
+- `reason_fallback` (all types; defaults to source `name`): the reason used whenever a
+  candidate reason is missing, empty, or fails built-in validation/`reason_regex`. Must
+  itself pass built-in reason validation and, when `reason_regex` is set,
+  `reason_regex`; otherwise config validation fails. Rules are never dropped for reason
+  problems — the entry always lives.
 - `max_bytes`: size limit; fetch exceeding it fails the refresh (OOM guard)
 - `timeout`, `retries`: optional per-source overrides of `refresh.http` defaults
 - Inline sources carry `entries` (§2.3).
 
+**Built-in reason validation (always applies):** non-empty, printable ASCII
+(0x21–0x7E), no colon (`:`), no CR/LF/control/whitespace, at most 256 bytes. `reason_regex`
+can only narrow this. Guards the header value and the colon delimiter.
+
+**Source payload vs entry errors:**
+- Payload-level failures fail the source, aborting the whole refresh: non-200 response,
+  transport error after retries, size limit exceeded, invalid JSON, wrong top-level
+  shape, `bandage-v0` missing/wrong `version`, `simple` missing both `findings` and
+  `findings_ua`.
+- Per-entry problems skip only that entry with a warning log: unparseable/missing
+  `target`, empty User-Agent target, wrong field type. Reasons are never a reason to
+  skip (fallback applies).
+- If a source has ≥1 raw entry and *all* entries are skipped, the refresh fails (does not
+  silently drop the source's rules).
+
 There is no precedence ordering: every matching deny rule contributes its reason(s) to
-the merged reason set.
+the merged reason set. See `docs/adr/0001-additive-reason-union.md`.
 
 ### 2.1 `simple` format (see `/tmp/report.json`)
 
 Top-level object:
 - `findings[]` — IP/CIDR deny rules: `target` is an IP or CIDR; reasons come from
-  `reasons` (array; each element validated by `reason_regex`; fallback:
-  split `reasons_str` on `:`).
-- `findings_ua[]` — UA deny rules: `target` is an exact UA string; reasons as above.
+  `reasons` (array; each element valid or replaced by `reason_fallback`; fallback:
+  split `reasons_str` on `:` when `reasons` is absent).
+- `findings_ua[]` — UA deny rules: `target` is an exact non-empty UA string; reasons as
+  above.
 - `findings_whitelisted[]` — ignored (whitelist comes only from config).
 - All other fields (`metrics`, `tags`, timestamps, etc.) ignored.
+- One of `findings`/`findings_ua` may be absent (treated empty); both absent is a
+  payload error.
 
 ### 2.2 `bandage-v0` format (see `/tmp/reports-bandage.json`)
 
-Top-level object with `version: 0` (reject unknown versions). `reports[]`:
+Top-level object with `version: 0` (missing/other version fails the payload). `reports[]`:
 - Take only reports with `penalty.action == "reject"`; ignore all other actions
   (`drop`, `limit-bandwidth`, …).
 - `target` is an IP or CIDR → deny CIDR rule.
-- Reason is `report.reason`, validated by `reason_regex`.
-- Ignore `rule`, `chain`, timestamps, expiry, tracker, sample.
-  *(Open item: whether `expires_at` in the past should be skipped — currently ignored.)*
+- Reason is `report.reason`, validated with fallback as above.
+- Ignore `rule`, `chain`, timestamps, expiry (`expires_at` is not evaluated), tracker,
+  sample.
 
 ### 2.3 `inline`
 
@@ -90,13 +118,14 @@ entries:
     reason: "static-ua-block"
 ```
 
-`reason_regex` (if set on the source) validates each entry's reason too, replacing
-non-matching values with `reason_regex_fallback`.
+`reason` is validated by built-in validation and `reason_regex`; invalid values are
+replaced by `reason_fallback` (config load does not fail for that reason alone).
+Malformed entries (unparseable CIDR/missing fields) fail config validation.
 
 ### 2.4 Merging and matching semantics
 
 Pure denylist with a global whitelist:
-1. If client IP is missing/unparseable → **allow**.
+1. If client IP is missing/unparseable/bad → **allow**.
 2. If client IP matches a CIDR in `whitelist.cidrs` → **allow** (whitelist wins over
    every deny rule).
 3. Collect all deny reasons matching the request:
@@ -104,17 +133,18 @@ Pure denylist with a global whitelist:
      IPv4-in-IPv6 normalised via `net/netip`).
    - UA rules: exact, case-sensitive string equality.
 4. If none match → **allow**.
-5. Otherwise **deny**; reason header = all matched reasons deduplicated and sorted
-   lexicographically, joined with `:`. Empty reasons are impossible: every entry is
-   retained, and invalid/missing reasons are replaced by `reason_regex_fallback`
-   (required at config load whenever `reason_regex` is set).
+5. Otherwise **deny**; deduplicate and sort matched reasons lexicographically, join
+   with `:`, and include whole reasons in that order until adding the next would exceed
+   `server.max_reject_reason_bytes` (default 2048). Reasons beyond the budget are
+   omitted; at least the first reason always fits (≤256 bytes each).
 
 Overlapping rules within a source or across sources merge: the reason set is the union
 of all matching rules' reasons. Merge happens at refresh time; the whole set is built
-into an immutable `RuleSet` and swapped all-or-nothing. Any source
-fetch/parse/size error or transport error aborts the whole refresh; the last-good
-`RuleSet` stays in place (logged at error level). Refresh runs on a fixed interval plus
-once at startup in the background. No hot reload of config.
+into an immutable `RuleSet` and swapped all-or-nothing. Any source failure or transport
+error aborts the whole refresh; the last-good `RuleSet` stays in place (logged at error
+level). Refresh runs on a fixed interval plus once at startup in the background.
+Refreshes are serialized: if a refresh is still running when the next tick fires, the
+tick is skipped (no overlapping/queued refresh). No hot reload of config.
 
 ### 2.5 Index design (evaluated)
 
@@ -126,10 +156,10 @@ request's IP/UA, with no per-request reason building.
   - Insert each `netip.Prefix`'s bits into a bit-trie; each terminal node stores the
     set of reasons for that exact prefix.
   - DFS the trie propagating the ancestor reason set; at each node compute the final
-    sorted/deduped/joined reason string for "prefixes covering this node" and memoize
-    it (identical strings shared). Lookup walks the client address bits, tracking the
-    deepest reached node, and returns that node's pre-built string in ≤32/128 steps
-    (no map allocations, no prefix scans).
+    sorted/deduped/joined reason string for "prefixes covering this node" (respecting
+    the byte cap) and memoize it (identical strings shared). Lookup walks the client
+    address bits, tracking the deepest reached node, and returns that node's pre-built
+    string in ≤32/128 steps (no map allocations, no prefix scans).
   - Same structure for `whitelist.cidrs` (boolean terminal) checked first.
   - Alternative considered: sorted `[]netip.Prefix` with linear scan or per-prefix-length
     maps — slower O(n) or allocation-heavy lookups; rejected. Memory: ~bits-per-prefix
@@ -145,11 +175,10 @@ request's IP/UA, with no per-request reason building.
 
 ## 3. Config file (YAML)
 
-Example — please annotate field names/defaults:
-
 ```yaml
 server:
   listen: "0.0.0.0:8080"
+  max_reject_reason_bytes: 2048   # cap for Nauthd-Reject-Reason (default 2048)
 
 log:
   level: info            # debug|info|warn|error
@@ -159,9 +188,9 @@ refresh:
   interval: 60s
   http:                  # global defaults for http sources; per-source overrides allowed
     timeout: 10s
-    retries: 2
+    retries: 2           # extra attempts after the initial one (3 attempts total)
     max_bytes: 8388608   # 8 MiB default per-source cap
-    user_agent: ""            # default: identity.UserAgent(); override optional
+    user_agent: ""       # default: identity.UserAgent(); override optional
 
 whitelist:
   cidrs:
@@ -176,24 +205,22 @@ sources:
     max_bytes: 8388608
     timeout: 15s
     retries: 3
-    reason_regex: '^[a-z0-9._:-]+$'
-    reason_regex_fallback: "invalid-reason"
+    reason_regex: '^[a-z0-9._-]+$'
+    reason_fallback: "invalid-reason"
 
   - name: upstream-bandage
     type: http
     format: bandage-v0
     url: "https://acl-b.example/reports.json"
-    reason_regex: '^[a-z0-9._:-]+$'
-    reason_regex_fallback: "invalid-reason"
-    tls:                 # optional; ca_cert/cert/key enables mTLS
+    reason_regex: '^[a-z0-9._-]+$'
+    reason_fallback: "invalid-reason"
+    tls:                 # optional; see TLS rules below
       ca_cert: /etc/nauthd/ca.pem
       cert: /etc/nauthd/client.pem
       key: /etc/nauthd/client.key
 
   - name: static-block
     type: inline
-    reason_regex: '^[a-z0-9._:-]+$'
-    reason_regex_fallback: "invalid-reason"
     entries:
       - cidr: "203.0.113.0/24"
         reason: "static-cidr-block"
@@ -201,12 +228,29 @@ sources:
         reason: "static-ua-block"
 ```
 
-HTTP sources support plain HTTP or HTTPS; HTTPS may use mTLS via `ca_cert`, `cert`,
-`key`. No auth headers. Defaults: `log.output: stderr`, `log.level: info`,
-`refresh.interval: 60s`, `refresh.http.timeout: 10s`, `retries: 2`, `max_bytes: 8 MiB`.
-Fetch uses `io.LimitReader(max_bytes+1)`; if the limit is hit the source fails.
-`refresh.http.user_agent` defaults to `identity.UserAgent()` from the `identity` package
-(see §4.1).
+**HTTP & retry rules:** only HTTP 200 is success; redirects are never followed (3xx
+fails the source); Content-Type is ignored and body is parsed as JSON regardless. Retries
+apply to transport errors, HTTP 5xx, and 429 with exponential backoff 200ms·2^n capped at
+5s (no jitter; constants fixed, only `retries`/`timeout` configurable). `timeout` is per
+attempt including connect, headers, and body read. Non-429 4xx, parse errors, and size
+limit violations are not retried.
+
+**TLS rules:** each `ca_cert`/`cert`/`key` optional; `cert` and `key` must appear
+together; `ca_cert` alone is valid (custom CA for server verification, no client cert);
+system roots used when `ca_cert` omitted; `tls:` with an `http://` URL is a config error;
+minimum TLS 1.2. Plain HTTP or HTTPS with mTLS via these fields; no auth headers.
+
+**Defaults:** `log.output: stderr`, `log.level: info`, `refresh.interval: 60s`,
+`refresh.http.timeout: 10s`, `retries: 2`, `max_bytes: 8 MiB`,
+`server.max_reject_reason_bytes: 2048`, `refresh.http.user_agent: identity.UserAgent()`.
+
+**Config validation (strict):** unknown YAML keys rejected (KnownFields), unique source
+names, ≥1 source required, `refresh.interval > 0`, positive timeouts/retries/max_bytes/
+max_reject_reason_bytes, format enum, `type: http` requires `url` (http/https) and
+`format`, `type: inline` requires `entries` and forbids `url`/`format`, cert/key pairing,
+valid regexes, `reason_fallback` passes built-in validation + `reason_regex`. All static
+validation runs in `--dry-run` without network activity. Fetch uses
+`io.LimitReader(max_bytes+1)`; hitting the limit fails the source.
 
 ## 4. CLI (pflag, https://github.com/spf13/pflag)
 
@@ -218,8 +262,10 @@ nauthd [flags]
       --log-level string    zerolog level: debug|info|warn|error (default "info")
       --log-format string   json|console (default "json")
   -d, --dry-run             load and validate config, then exit (no server, no fetch)
-  -t, --test-sources        fetch + parse all configured http sources once, print
-                            per-source result counts/errors, then exit (nonzero on error)
+  -t, --test-sources        fetch + parse all configured sources once via the same
+                            pipeline (fallback/regex/size/retries), print per-source
+                            counts (rules, skipped entries) and errors, exit nonzero
+                            on any error
       --version             print identity summary/version and exit
 ```
 
@@ -265,6 +311,7 @@ server {
         proxy_pass http://nauthd;
         proxy_http_version 2;
         proxy_pass_request_body off;
+        proxy_buffer_size 8k;
         proxy_set_header Content-Length "";
         proxy_set_header Nauthd-Real-IP $remote_addr;
         proxy_set_header Nauthd-User-Agent $http_user_agent;
@@ -305,11 +352,9 @@ HTTP/2 notes for implementation verification:
   `golang.org/x/net/http2/h2c` wrapping the handler) so the config above works without
   TLS; HTTP/2 over TLS (ALPN) also works automatically if TLS is terminated in nauthd
   later.
-- *Verify `proxy_http_version 2;` / `http2 on;` support in the target nginx version
-  (nginx ≥1.25.1 syntax; `proxy_http_version 2` may not be available in nginx OSS —
-  if not, keep HTTP/1.1 upstream as the fallback while nauthd still speaks h2c).*
-- *Verify `error_page` on the internal auth subrequest produces fail-open allow; adjust
-  fallback form during implementation if needed.*
+- The installed nginx/1.30.8 accepts `http2 on;` + `proxy_http_version 2;` syntax.
+- *Still verify `error_page` on the internal auth subrequest produces fail-open allow
+  at runtime; adjust fallback form during implementation if needed.*
 
 ## 6. Architecture (DDD)
 
@@ -318,7 +363,7 @@ cmd/nauthd/main.go             # composition root: flags, config, wiring, signal
 internal/
   domain/acl/                  # pure domain, no infra deps
     rule.go                    # Rule{Kind CIDR|UA, Prefix/UA, Reasons []string}
-    reasons.go                 # reason validation/filtering/dedup/sort/join helpers
+    reasons.go                 # built-in validation, regex fallback, dedup/sort/join cap
     ipindex.go                 # CIDR bit-trie, whitelist + deny with pre-built reason strings
     uaindex.go                 # exact UA map -> pre-built reason string
     ruleset.go                 # immutable RuleSet, Match(ip, ua) Decision
@@ -329,27 +374,30 @@ internal/
     store/                     # Store holding atomic.Pointer[acl.RuleSet]
   infra/
     http/                      # net/http handler (h2c-capable) + tests
-    aclsource/                 # source port impls: http fetcher (mTLS), inline; parsers
-                               #   simple + bandage-v0, size limit, reason_regex
-    config/                    # YAML load + validation
+    aclsource/                 # source port impls: http fetcher (mTLS, retries), inline;
+                               #   parsers simple + bandage-v0, size limit, reason_regex
+    config/                    # YAML load + strict validation
   identity/                    # application identity (linker-injected vars, UserAgent)
 ```
 
-- `domain/acl`: rule/prefix/UA matching, reason-set union/dedup/sort/join, trie index
-  construction and lookup, `Decision` type. No imports outside stdlib.
+- `domain/acl`: rule/prefix/UA matching, built-in reason validation/fallback/regex
+  narrowing, reason-set union/dedup/sort/cap/join, trie index construction and lookup,
+  `Decision` type. No imports outside stdlib.
 - `app/authorize`: depends on a `RuleSetReader` interface (satisfied by `app/store`);
   no HTTP types.
-- `app/refresh`: depends on a `Source` interface returning domain rules (or parse errors);
-  validates/filters reasons, builds new `RuleSet` indexes, `Store.Swap`. All-or-nothing;
-  errors keep old. Background initial fetch; always serve current ruleset.
-- `infra/http`: `net/http` handler reads `Nauthd-Real-IP`/`Nauthd-User-Agent`, calls
-  `authorize`, writes 200 or 403 + `Nauthd-Reject-Reason`; wrapped with h2c handler.
-- `infra/aclsource`: HTTP fetch with context timeout, retries, `LimitReader`,
+- `app/refresh`: depends on a `Source` interface returning domain rules (or payload
+  errors) plus skipped-entry warnings; builds new `RuleSet` indexes, `Store.Swap`.
+  All-or-nothing; any failure keeps old. Background initial fetch; serialized ticker
+  skipping missed ticks; always serve current ruleset.
+- `infra/http`: `net/http` handler reads `Nauthd-Real-IP`/`Nauthd-User-Agent`, parses
+  Real-IP strictly, calls `authorize`, writes 200 or 403 + `Nauthd-Reject-Reason`;
+  wrapped with h2c handler; any method/path accepted.
+- `infra/aclsource`: HTTP fetch with per-attempt context timeout, retries on
+  transport/5xx/429 with backoff, `LimitReader`, only-200 success, no redirects,
   plain/mTLS client, configured `format`, `reason_regex` per source; parsers return
-  `[]acl.Rule`; inline source builds rules from `entries`.
-- `infra/config`: YAML structs, defaults, validation (unique names, required fields,
-  format enum, non-empty URLs, cert/key pairs, valid regexes, `reason_regex_fallback`
-  required whenever `reason_regex` is set).
+  rules with warnings for skipped entries and error if all entries of a non-empty
+  source were skipped; inline source builds rules from `entries`.
+- `infra/config`: YAML structs, defaults, strict validation (see §3).
 - `store`: `atomic.Pointer[acl.RuleSet]`; readers `Load()`, refresher `Store()`; zero
   locks on request path.
 
@@ -368,55 +416,67 @@ internal/
 - `Makefile`
 - `config.example.yaml`
 - `deploy/nginx.conf.example`
+- `GLOSSARY.md` (exists), `docs/adr/0001-*.md`, `docs/adr/0002-*.md`
 
 ## 8. Steps
 
 - [ ] Add deps: `pflag`, `zerolog`, `yaml.v3`, `golang.org/x/net/http2` (h2c)
 - [ ] `internal/identity` package (linker-injected vars, Summary/UserAgent accessors) and
       `Makefile` with ldflags, build/test/lint/run/dry-run/test-sources targets
-- [ ] Domain rule types, reason fallback/dedup/sort/join, IPv4/IPv6/IPv4-in-IPv6
-      prefix matching, exact UA matching
+- [ ] Domain rule types, built-in reason validation (printable ASCII no colon ≤256B),
+      regex narrowing + fallback, dedup/sort/cap/join, IPv4/IPv6/IPv4-in-IPv6 prefix
+      matching, exact UA matching
 - [ ] CIDR bit-trie build/lookup with pre-computed per-node reason strings (plus
-      whitelist trie); exact UA map index
+      whitelist trie, byte cap respected); exact UA map index
 - [ ] `Store` with `atomic.Pointer` + race test
-- [ ] Parsers: `simple` (`findings` + `findings_ua`, `reasons[]` with `reasons_str`
-      fallback), `bandage-v0` (version check, only `penalty.action == "reject"`),
-      per-source `reason_regex` replacement with required `reason_regex_fallback`,
-      size limits in HTTP fetcher
-- [ ] Inline source with per-entry reasons
-- [ ] HTTP source: timeout, retries, max_bytes, plain/mTLS
-- [ ] Refresh loop: ticker, all-or-nothing merge/build/swap, keep last-good on any
-      error, background initial fetch, always-serve semantics
-- [ ] `net/http` handler (+ h2c) + `authorize` use case (headers, statuses, reason
-      header, bad/missing header → allow)
-- [ ] Config loading/validation/defaults, pflag parsing with built-in help, zerolog
-      setup (level + output dest), graceful shutdown
+- [ ] Parsers: `simple` (findings + findings_ua, reasons[] with reasons_str fallback,
+      payload vs entry errors, all-skipped guard), `bandage-v0` (version check, only
+      `penalty.action == "reject"`, expiry ignored), per-source built-in validation +
+      `reason_regex` + `reason_fallback`, size limits in HTTP fetcher
+- [ ] Inline source with per-entry reasons; malformed inline entries fail config
+      validation
+- [ ] HTTP source: only 200 success, no redirects, per-attempt timeout, retries with
+      backoff on transport/5xx/429, max_bytes, plain/mTLS, TLS ≥ 1.2
+- [ ] Refresh loop: serialized ticker skipping missed ticks, all-or-nothing
+      merge/build/swap, keep last-good on any error, background initial fetch,
+      always-serve semantics
+- [ ] `net/http` handler (+ h2c) + `authorize` use case (strict Real-IP parse/unmap,
+      bad/missing header → allow, any method/path, statuses, capped reason header)
+- [ ] Config loading/strict validation/defaults, pflag parsing with built-in help,
+      zerolog setup (level + output dest), graceful shutdown
 - [ ] CLI modes: `--dry-run` (validate config only, exit code), `--test-sources`
-      (fetch + parse all sources once, report counts/errors, nonzero on error),
-      `--version` (identity summary); default config `./config.yaml`
-- [ ] Example config + nginx config with fail-open auth_request (HTTP/2; verify nginx
-      directives during implementation)
-- [ ] Tests covering reason merging/colon join, trie overlap lookups, whitelist,
-      parsers, `reason_regex`, size limit, refresh failure, handler contract, atomic
-      swap under `-race`, h2c request handling
+      (same pipeline once, per-source counts/errors, nonzero on error), `--version`
+      (identity summary); default config `./config.yaml`
+- [ ] Example config + nginx config with fail-open auth_request (HTTP/2; verify
+      fail-open runtime behavior)
+- [ ] Tests covering reason validation/fallback/merging/colon join/byte cap, trie
+      overlap lookups, whitelist, parsers, payload vs entry errors, all-skipped guard,
+      retries/redirect/status behavior, size limit, refresh failure/serialization,
+      handler contract, atomic swap under `-race`, h2c request handling
 
 ## 9. Verification
 
 - `go test ./...` and `go test -race ./...`
 - Fixture parsers from small snapshots of the two report shapes (incl. UA findings,
   whitelist section ignored, bandage `drop`/`limit-bandwidth` ignored, `reject` kept,
-  invalid/missing reasons replaced by `reason_regex_fallback`, entries never dropped)
+  expiry ignored, invalid/missing reasons replaced by fallback, entries never dropped
+  for reason issues, bad entries skipped with warning, all-skipped non-empty source
+  fails)
 - Reason tests: overlapping CIDRs within/across sources produce union, deduped, sorted
-  colon-joined string; UA exact matches; whitelist beats deny; bad/missing
-  `Nauthd-Real-IP` → allow
+  colon-joined string; cap drops whole trailing reasons; UA exact matches; whitelist
+  beats deny; bad/missing `Nauthd-Real-IP` → allow; IPv4-mapped IPv6 unmaps
 - Handler test: sets `Nauthd-Real-IP`/`Nauthd-User-Agent`, asserts 200/403 and
-  `Nauthd-Reject-Reason`; never reads socket IP or `User-Agent`; HTTP/2 (h2c) client
-  test
+  `Nauthd-Reject-Reason`; rejects ports/commas/zones/multi-value as allow; never reads
+  socket IP or `User-Agent`; HTTP/2 (h2c) client test; any method/path accepted
 - Refresh test with `httptest` sources: success swaps, any failure keeps old ruleset,
-  oversize body fails without OOM, first load failure leaves empty allow-all ruleset
-- CLI tests: `--dry-run` accepts valid config / rejects invalid (e.g. `reason_regex`
-  without fallback) with nonzero exit; `--test-sources` passes against `httptest`
-  sources and reports failures per source; `--version` prints identity summary
+  oversize body fails without OOM, first load failure leaves empty allow-all ruleset,
+  slow refresh skip ticks without overlapping, retries only on transport/5xx/429,
+  redirects rejected
+- Config tests: strict unknown keys, ≥1 source, TLS pair rules, http+tls rejected,
+  fallback validation/regex, `reason_fallback` default = source name
+- CLI tests: `--dry-run` accepts valid config / rejects invalid with nonzero exit;
+  `--test-sources` passes against `httptest` sources and reports failures per source;
+  `--version` prints identity summary
 - Makefile check: `make build` injects identity via ldflags; binary `--version` and
   outbound User-Agent reflect injected values
 - Manual: run nauthd with example config, nginx sample, curl allow/deny paths and check
