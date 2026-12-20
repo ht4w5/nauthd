@@ -5,6 +5,20 @@ backend with nauthd via `auth_request`. `config.example.yaml` is the matching
 nauthd example configuration covering inline, `simple`, and `bandage-v0` Sources,
 whitelist, logging, refresh, reason handling, and TLS fields.
 
+## Reusable include snippets
+
+`deploy/nauthd.conf` and `deploy/nauthd_auth.conf` split the same setup into
+includeable snippets:
+
+- Include `deploy/nauthd.conf` once in `http{}` to define the `nauthd` upstream
+  and `nauthd` `log_format`.
+- Include `deploy/nauthd_auth.conf` in any `server{}` block to guard every
+  request routed by that server block via `auth_request`, including fail-open
+  handling and Reject reason capture. Set `auth_request off;` in a location that
+  must bypass nauthd.
+
+Adjust the upstream port in `nauthd.conf` to match nauthd's `server.listen`.
+
 ## What the nginx example does
 
 - Uses an `upstream nauthd` block and `http2 on;` in the protected server, with
