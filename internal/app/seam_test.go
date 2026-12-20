@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -12,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -40,39 +40,118 @@ func loadConfig(t *testing.T, contents string) *config.Config {
 	return cfg
 }
 
-func startTCPServer(t *testing.T, cfg *config.Config) string {
+func startSeamWithLogger(t *testing.T, cfg *config.Config, logger zerolog.Logger) *httptest.Server {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	handler, err := newHandlerContext(ctx, cfg, zerolog.Nop())
-	if err != nil {
-		t.Fatalf("new handler: %v", err)
-	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	srv := newServer(handler)
-	go func() {
-		_ = srv.Serve(ln)
-	}()
-	t.Cleanup(func() {
-		_ = srv.Close()
-	})
-	return "http://" + ln.Addr().String()
-}
-
-func startSeam(t *testing.T, cfg *config.Config) *httptest.Server {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	handler, err := newHandlerContext(ctx, cfg, zerolog.Nop())
+	handler, err := newHandlerContext(ctx, cfg, logger)
 	if err != nil {
 		t.Fatalf("new handler: %v", err)
 	}
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+func startSeam(t *testing.T, cfg *config.Config) *httptest.Server {
+	t.Helper()
+	return startSeamWithLogger(t, cfg, zerolog.Nop())
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+func startLoggedSeam(t *testing.T, cfg *config.Config) (*httptest.Server, *syncBuffer) {
+	t.Helper()
+	buf := &syncBuffer{}
+	logger := zerolog.New(buf).Level(zerolog.DebugLevel).With().Timestamp().Logger()
+	return startSeamWithLogger(t, cfg, logger), buf
+}
+
+type runningApp struct {
+	baseURL string
+	stderr  *syncBuffer
+	cancel  context.CancelFunc
+	exitCh  chan int
+}
+
+func startRunServer(t *testing.T, cfgPath string, configure func(*Options)) *runningApp {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := ln.Addr().String()
+	if err := ln.Close(); err != nil {
+		t.Fatalf("close listener: %v", err)
+	}
+	opts := Options{
+		ConfigPath: cfgPath,
+		Listen:     addr,
+		LogLevel:   "info",
+		LogFormat:  "json",
+	}
+	if configure != nil {
+		configure(&opts)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	stdout := &syncBuffer{}
+	stderr := &syncBuffer{}
+	exitCh := make(chan int, 1)
+	go func() {
+		exitCh <- Run(ctx, opts, stdout, stderr)
+	}()
+	app := &runningApp{
+		baseURL: "http://" + addr,
+		stderr:  stderr,
+		cancel:  cancel,
+		exitCh:  exitCh,
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		select {
+		case code := <-exitCh:
+			t.Fatalf("run exited early with code %d; stderr=%q", code, stderr.String())
+		default:
+		}
+		conn, err := net.DialTimeout("tcp", addr, 50*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			return app
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("server did not start; stderr=%q", stderr.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func (a *runningApp) stop(t *testing.T) {
+	t.Helper()
+	a.cancel()
+	select {
+	case code := <-a.exitCh:
+		if code != 0 {
+			t.Fatalf("run exit code = %d, want 0; stderr=%q", code, a.stderr.String())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("run did not exit on context cancellation")
+	}
 }
 
 type authResult struct {
@@ -277,49 +356,43 @@ sources:
 }
 
 func TestServerServesHTTP1AndUnencryptedHTTP2(t *testing.T) {
-	baseURL := startTCPServer(t, loadConfig(t, inlineCIDRConfig))
+	app := startRunServer(t, writeConfig(t, inlineCIDRConfig), nil)
 
-	t.Run("unencrypted HTTP/2", func(t *testing.T) {
-		protocols := new(stdhttp.Protocols)
-		protocols.SetUnencryptedHTTP2(true)
-		tr := &stdhttp.Transport{Protocols: protocols}
-		defer tr.CloseIdleConnections()
+	http2Protocols := new(stdhttp.Protocols)
+	http2Protocols.SetUnencryptedHTTP2(true)
+	http1Protocols := new(stdhttp.Protocols)
+	http1Protocols.SetHTTP1(true)
 
-		res := requestAuth(t, &stdhttp.Client{Transport: tr}, "GET", baseURL+"/any/path", "203.0.113.9", "")
-		if res.protoMajor != 2 {
-			t.Fatalf("proto major = %d, want 2", res.protoMajor)
-		}
-		if res.status != 403 {
-			t.Fatalf("status = %d, want 403", res.status)
-		}
-		if res.rejectReason != "static-cidr-block" {
-			t.Fatalf("reject reason = %q, want static-cidr-block", res.rejectReason)
-		}
-		if res.body != "" {
-			t.Fatalf("body = %q, want empty", res.body)
-		}
-	})
+	tests := []struct {
+		name           string
+		protocols      *stdhttp.Protocols
+		wantProtoMajor int
+	}{
+		{name: "unencrypted HTTP/2", protocols: http2Protocols, wantProtoMajor: 2},
+		{name: "HTTP/1.1", protocols: http1Protocols, wantProtoMajor: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tr := &stdhttp.Transport{Protocols: tt.protocols}
+			defer tr.CloseIdleConnections()
 
-	t.Run("HTTP/1.1", func(t *testing.T) {
-		protocols := new(stdhttp.Protocols)
-		protocols.SetHTTP1(true)
-		tr := &stdhttp.Transport{Protocols: protocols}
-		defer tr.CloseIdleConnections()
+			res := requestAuth(t, &stdhttp.Client{Transport: tr}, "GET", app.baseURL+"/any/path", "203.0.113.9", "")
+			if res.protoMajor != tt.wantProtoMajor {
+				t.Fatalf("proto major = %d, want %d", res.protoMajor, tt.wantProtoMajor)
+			}
+			if res.status != 403 {
+				t.Fatalf("status = %d, want 403", res.status)
+			}
+			if res.rejectReason != "static-cidr-block" {
+				t.Fatalf("reject reason = %q, want static-cidr-block", res.rejectReason)
+			}
+			if res.body != "" {
+				t.Fatalf("body = %q, want empty", res.body)
+			}
+		})
+	}
 
-		res := requestAuth(t, &stdhttp.Client{Transport: tr}, "GET", baseURL+"/any/path", "203.0.113.9", "")
-		if res.protoMajor != 1 {
-			t.Fatalf("proto major = %d, want 1", res.protoMajor)
-		}
-		if res.status != 403 {
-			t.Fatalf("status = %d, want 403", res.status)
-		}
-		if res.rejectReason != "static-cidr-block" {
-			t.Fatalf("reject reason = %q, want static-cidr-block", res.rejectReason)
-		}
-		if res.body != "" {
-			t.Fatalf("body = %q, want empty", res.body)
-		}
-	})
+	app.stop(t)
 }
 
 func TestGracefulShutdownDrainsInFlightRequests(t *testing.T) {
@@ -383,13 +456,6 @@ func TestGracefulShutdownDrainsInFlightRequests(t *testing.T) {
 }
 
 func TestRunListenOverrideAndLogOutput(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	addr := ln.Addr().String()
-	ln.Close()
-
 	logPath := filepath.Join(t.TempDir(), "nauthd.log")
 	cfgPath := writeConfig(t, fmt.Sprintf(`
 server:
@@ -405,50 +471,12 @@ sources:
         reason: "static-cidr-block"
 `, logPath))
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	var stdout, stderr bytes.Buffer
-	exitCh := make(chan int, 1)
-	go func() {
-		exitCh <- Run(ctx, Options{
-			ConfigPath: cfgPath,
-			Listen:     addr,
-			LogLevel:   "info",
-			LogFormat:  "json",
-		}, &stdout, &stderr)
-	}()
-
-	var res authResult
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		if time.Now().After(deadline) {
-			t.Fatalf("server did not start; stderr=%q", stderr.String())
-		}
-		req, _ := stdhttp.NewRequest("GET", "http://"+addr+"/", nil)
-		req.Header.Set("Nauthd-Real-IP", "203.0.113.5")
-		resp, err := stdhttp.DefaultClient.Do(req)
-		if err != nil {
-			time.Sleep(20 * time.Millisecond)
-			continue
-		}
-		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		res = authResult{status: resp.StatusCode, rejectReason: resp.Header.Get("Nauthd-Reject-Reason"), body: string(body)}
-		break
-	}
+	app := startRunServer(t, cfgPath, nil)
+	res := requestAuth(t, nil, "GET", app.baseURL+"/", "203.0.113.5", "")
 	if res.status != 403 || res.rejectReason != "static-cidr-block" {
 		t.Fatalf("got status=%d reason=%q, want 403 static-cidr-block", res.status, res.rejectReason)
 	}
-
-	cancel()
-	select {
-	case code := <-exitCh:
-		if code != 0 {
-			t.Fatalf("run exit code = %d, want 0; stderr=%q", code, stderr.String())
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("run did not exit on context cancellation")
-	}
+	app.stop(t)
 
 	logData, err := os.ReadFile(logPath)
 	if err != nil {
@@ -466,7 +494,7 @@ func TestConcurrentRequestsAndIPv4MappedIPv6(t *testing.T) {
 	// Exercises concurrent request handling through the assembled handler
 	// under -race, plus direct domain matching for an IPv4-mapped IPv6 client.
 	cfg := loadConfig(t, inlineCIDRConfig)
-	handler, err := newHandler(cfg, zerolog.Nop())
+	handler, err := newHandlerContext(context.Background(), cfg, zerolog.Nop())
 	if err != nil {
 		t.Fatalf("new handler: %v", err)
 	}

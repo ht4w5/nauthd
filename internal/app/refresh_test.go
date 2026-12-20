@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"fmt"
 	"io"
 	stdhttp "net/http"
@@ -12,43 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rs/zerolog"
-
 	"github.com/ht4w5/nauthd/internal/identity"
-	"github.com/ht4w5/nauthd/internal/infra/config"
 )
-
-type syncBuffer struct {
-	mu sync.Mutex
-	b  strings.Builder
-}
-
-func (s *syncBuffer) Write(p []byte) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.b.Write(p)
-}
-
-func (s *syncBuffer) String() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.b.String()
-}
-
-func startLoggedSeam(t *testing.T, cfg *config.Config) (*httptest.Server, *syncBuffer) {
-	t.Helper()
-	buf := &syncBuffer{}
-	logger := zerolog.New(buf).Level(zerolog.DebugLevel).With().Timestamp().Logger()
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	handler, err := newHandlerContext(ctx, cfg, logger)
-	if err != nil {
-		t.Fatalf("new handler: %v", err)
-	}
-	srv := httptest.NewServer(handler)
-	t.Cleanup(srv.Close)
-	return srv, buf
-}
 
 func waitForDecision(t *testing.T, srv *httptest.Server, ip, ua string, wantStatus int, wantReason string) {
 	t.Helper()

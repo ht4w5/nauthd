@@ -18,10 +18,6 @@ import (
 	infrahttp "github.com/ht4w5/nauthd/internal/infra/http"
 )
 
-func newHandler(cfg *config.Config, logger zerolog.Logger) (stdhttp.Handler, error) {
-	return newHandlerContext(context.Background(), cfg, logger)
-}
-
 func newHandlerContext(ctx context.Context, cfg *config.Config, logger zerolog.Logger) (stdhttp.Handler, error) {
 	sources, initialRules, err := buildSources(cfg, logger)
 	if err != nil {

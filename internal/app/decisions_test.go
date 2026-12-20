@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"io"
 	stdhttp "net/http"
@@ -359,7 +360,7 @@ func BenchmarkAuthEndpointLargeOverlappingRuleset(b *testing.B) {
 	if err != nil {
 		b.Fatalf("load config: %v", err)
 	}
-	handler, err := newHandler(cfg, zerolog.Nop())
+	handler, err := newHandlerContext(context.Background(), cfg, zerolog.Nop())
 	if err != nil {
 		b.Fatalf("new handler: %v", err)
 	}

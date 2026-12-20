@@ -93,24 +93,32 @@ func TestCLIInvalidFlagsAndMissingDefaultConfig(t *testing.T) {
 			t.Fatalf("stderr = %q, want mention of --listen", stderr.String())
 		}
 	})
-	t.Run("missing default config", func(t *testing.T) {
-		oldDir, err := os.Getwd()
-		if err != nil {
-			t.Fatalf("getwd: %v", err)
-		}
-		if err := os.Chdir(t.TempDir()); err != nil {
-			t.Fatalf("chdir: %v", err)
-		}
-		defer os.Chdir(oldDir)
-		var stdout, stderr bytes.Buffer
-		code := run(context.Background(), nil, &stdout, &stderr)
-		if code == 0 {
-			t.Fatal("expected nonzero exit for missing ./config.yaml")
-		}
-		if !strings.Contains(stderr.String(), "config.yaml") {
-			t.Fatalf("stderr = %q, want mention of default config.yaml", stderr.String())
-		}
-	})
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{name: "missing default config", args: nil},
+		{name: "dry-run missing default config", args: []string{"--dry-run"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oldDir, err := os.Getwd()
+			if err != nil {
+				t.Fatalf("getwd: %v", err)
+			}
+			if err := os.Chdir(t.TempDir()); err != nil {
+				t.Fatalf("chdir: %v", err)
+			}
+			defer os.Chdir(oldDir)
+			var stdout, stderr bytes.Buffer
+			code := run(context.Background(), tc.args, &stdout, &stderr)
+			if code == 0 {
+				t.Fatal("expected nonzero exit for missing ./config.yaml")
+			}
+			if !strings.Contains(stderr.String(), "config.yaml") {
+				t.Fatalf("stderr = %q, want mention of default config.yaml", stderr.String())
+			}
+		})
+	}
 }
 
 func TestCLIDryRunShortFlagAndTestSourcesDefaultConfig(t *testing.T) {
@@ -131,25 +139,6 @@ sources:
 		code := run(context.Background(), []string{"-d", "-c", cfgPath}, &stdout, &stderr)
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0; stderr=%q", code, stderr.String())
-		}
-	})
-
-	t.Run("missing default config exits nonzero", func(t *testing.T) {
-		oldDir, err := os.Getwd()
-		if err != nil {
-			t.Fatalf("getwd: %v", err)
-		}
-		if err := os.Chdir(t.TempDir()); err != nil {
-			t.Fatalf("chdir: %v", err)
-		}
-		defer os.Chdir(oldDir)
-		var stdout, stderr bytes.Buffer
-		code := run(context.Background(), []string{"--dry-run"}, &stdout, &stderr)
-		if code == 0 {
-			t.Fatal("expected nonzero exit for missing ./config.yaml")
-		}
-		if !strings.Contains(stderr.String(), "config.yaml") {
-			t.Fatalf("stderr = %q, want mention of config.yaml", stderr.String())
 		}
 	})
 
