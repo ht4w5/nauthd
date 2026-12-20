@@ -102,3 +102,71 @@ func sanitizeURLs(text string) string {
 		return parsed.Scheme + "://" + parsed.Host
 	})
 }
+
+// fanoutObserver forwards Refresh observations to multiple Observers.
+type fanoutObserver struct {
+	observers []refresh.Observer
+}
+
+func newFanoutObserver(observers ...refresh.Observer) *fanoutObserver {
+	o := &fanoutObserver{}
+	for _, observer := range observers {
+		o.add(observer)
+	}
+	return o
+}
+
+func (o *fanoutObserver) add(observer refresh.Observer) {
+	if observer == nil {
+		return
+	}
+	o.observers = append(o.observers, observer)
+}
+
+func (o *fanoutObserver) RefreshStarted(ev refresh.RefreshStarted) {
+	for _, observer := range o.observers {
+		observer.RefreshStarted(ev)
+	}
+}
+
+func (o *fanoutObserver) RefreshSucceeded(ev refresh.RefreshSucceeded) {
+	for _, observer := range o.observers {
+		observer.RefreshSucceeded(ev)
+	}
+}
+
+func (o *fanoutObserver) RefreshFailed(ev refresh.RefreshFailed) {
+	for _, observer := range o.observers {
+		observer.RefreshFailed(ev)
+	}
+}
+
+func (o *fanoutObserver) SourceLoaded(ev refresh.SourceLoaded) {
+	for _, observer := range o.observers {
+		observer.SourceLoaded(ev)
+	}
+}
+
+func (o *fanoutObserver) SourceWarning(ev refresh.SourceWarning) {
+	for _, observer := range o.observers {
+		observer.SourceWarning(ev)
+	}
+}
+
+func (o *fanoutObserver) SourceRulesSkipped(ev refresh.SourceRulesSkipped) {
+	for _, observer := range o.observers {
+		observer.SourceRulesSkipped(ev)
+	}
+}
+
+func (o *fanoutObserver) SourceFetchAttempt(ev refresh.SourceFetchAttempt) {
+	for _, observer := range o.observers {
+		observer.SourceFetchAttempt(ev)
+	}
+}
+
+func (o *fanoutObserver) SourceFetchRetry(ev refresh.SourceFetchRetry) {
+	for _, observer := range o.observers {
+		observer.SourceFetchRetry(ev)
+	}
+}
