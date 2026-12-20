@@ -106,6 +106,34 @@ sources:
 	if cfg.Server.MaxRejectReasonBytes != 512 || cfg.Log.Output != "/tmp/nauthd.log" {
 		t.Fatalf("cfg = %+v", cfg)
 	}
+	if len(cfg.Whitelist.CIDRs) != 1 || cfg.Whitelist.CIDRs[0] != "10.0.0.0/8" {
+		t.Fatalf("cfg.Whitelist = %+v, want [10.0.0.0/8]", cfg.Whitelist)
+	}
+}
+
+func TestDecodeAcceptsInlineUserAgentEntries(t *testing.T) {
+	cfg, err := decode(t, `
+whitelist:
+  cidrs:
+    - "10.0.0.0/8"
+sources:
+  - name: mixed-block
+    type: inline
+    entries:
+      - cidr: "203.0.113.0/24"
+        reason: "static-cidr-block"
+      - user_agent: "BadBot/1.0"
+        reason: "static-ua-block"
+`)
+	if err != nil {
+		t.Fatalf("Decode() error = %v", err)
+	}
+	if len(cfg.Sources) != 1 || len(cfg.Sources[0].Entries) != 2 {
+		t.Fatalf("cfg.Sources = %+v", cfg.Sources)
+	}
+	if cfg.Sources[0].Entries[1].UserAgent != "BadBot/1.0" {
+		t.Fatalf("user_agent entry = %+v, want BadBot/1.0", cfg.Sources[0].Entries[1])
+	}
 }
 
 func TestDecodeExampleConfig(t *testing.T) {
@@ -236,12 +264,12 @@ sources:
       - cidr: "203.0.113.7"
         reason: "static-cidr-block"
 `},
-		{name: "entry user_agent unsupported", yaml: `
+		{name: "entry empty user_agent", yaml: `
 sources:
   - name: static-block
     type: inline
     entries:
-      - user_agent: "BadBot/1.0"
+      - user_agent: ""
         reason: "static-ua-block"
 `},
 		{name: "entry both cidr and user_agent", yaml: `

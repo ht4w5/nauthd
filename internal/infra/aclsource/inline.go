@@ -40,18 +40,24 @@ func (s *InlineSource) Load(ctx context.Context) (Result, error) {
 	_ = ctx
 	rules := make([]acl.Rule, 0, len(s.entries))
 	for i, entry := range s.entries {
-		if entry.UserAgent != "" {
-			return Result{}, fmt.Errorf("source %q entry %d: user_agent entries are not supported", s.name, i)
+		hasCIDR := strings.TrimSpace(entry.CIDR) != ""
+		hasUA := entry.UserAgent != ""
+		switch {
+		case hasCIDR && hasUA:
+			return Result{}, fmt.Errorf("source %q entry %d: exactly one of cidr or user_agent is allowed", s.name, i)
+		case !hasCIDR && !hasUA:
+			return Result{}, fmt.Errorf("source %q entry %d: one of cidr or user_agent is required", s.name, i)
+		case hasUA:
+			reason := s.policy.Resolve(entry.Reason)
+			rules = append(rules, acl.NewUserAgentRule(entry.UserAgent, reason))
+		default:
+			prefix, err := acl.ParsePrefix(entry.CIDR)
+			if err != nil {
+				return Result{}, fmt.Errorf("source %q entry %d: %w", s.name, i, err)
+			}
+			reason := s.policy.Resolve(entry.Reason)
+			rules = append(rules, acl.NewCIDRRule(prefix, reason))
 		}
-		if strings.TrimSpace(entry.CIDR) == "" {
-			return Result{}, fmt.Errorf("source %q entry %d: cidr is required", s.name, i)
-		}
-		prefix, err := acl.ParsePrefix(entry.CIDR)
-		if err != nil {
-			return Result{}, fmt.Errorf("source %q entry %d: %w", s.name, i, err)
-		}
-		reason := s.policy.Resolve(entry.Reason)
-		rules = append(rules, acl.NewCIDRRule(prefix, reason))
 	}
 	return Result{Rules: rules}, nil
 }

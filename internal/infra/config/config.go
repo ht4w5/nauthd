@@ -212,14 +212,17 @@ func validateSource(src *SourceConfig) error {
 		return err
 	}
 	for i, entry := range src.Entries {
-		if entry.UserAgent != "" {
-			return fmt.Errorf("entries[%d]: user_agent entries are not supported", i)
-		}
-		if strings.TrimSpace(entry.CIDR) == "" {
-			return fmt.Errorf("entries[%d]: cidr is required", i)
-		}
-		if _, err := acl.ParsePrefix(entry.CIDR); err != nil {
-			return fmt.Errorf("entries[%d]: %w", i, err)
+		hasCIDR := strings.TrimSpace(entry.CIDR) != ""
+		hasUA := entry.UserAgent != ""
+		switch {
+		case hasCIDR && hasUA:
+			return fmt.Errorf("entries[%d]: exactly one of cidr or user_agent is allowed", i)
+		case !hasCIDR && !hasUA:
+			return fmt.Errorf("entries[%d]: one of cidr or user_agent is required", i)
+		case hasCIDR:
+			if _, err := acl.ParsePrefix(entry.CIDR); err != nil {
+				return fmt.Errorf("entries[%d]: %w", i, err)
+			}
 		}
 	}
 	return nil
