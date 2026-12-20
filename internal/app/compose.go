@@ -20,20 +20,30 @@ import (
 )
 
 func newHandlerContext(ctx context.Context, cfg *config.Config, logger zerolog.Logger) (stdhttp.Handler, error) {
-	return newHandlerContextWithRegistry(ctx, cfg, logger, metrics.NewRegistry())
+	handler, _, err := newHandlerWithStoreAndRegistry(ctx, cfg, logger, metrics.NewRegistry())
+	return handler, err
 }
 
 func newHandlerContextWithRegistry(ctx context.Context, cfg *config.Config, logger zerolog.Logger, registry *metrics.Registry) (stdhttp.Handler, error) {
+	handler, _, err := newHandlerWithStoreAndRegistry(ctx, cfg, logger, registry)
+	return handler, err
+}
+
+func newHandlerWithStore(ctx context.Context, cfg *config.Config, logger zerolog.Logger) (stdhttp.Handler, *store.Store, error) {
+	return newHandlerWithStoreAndRegistry(ctx, cfg, logger, metrics.NewRegistry())
+}
+
+func newHandlerWithStoreAndRegistry(ctx context.Context, cfg *config.Config, logger zerolog.Logger, registry *metrics.Registry) (stdhttp.Handler, *store.Store, error) {
 	observer := newLogObserver(logger)
 	sources, initialRules, err := buildSources(cfg, logger, observer)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	whitelist := make([]netip.Prefix, 0, len(cfg.Whitelist.CIDRs))
 	for i, raw := range cfg.Whitelist.CIDRs {
 		prefix, err := acl.ParsePrefix(raw)
 		if err != nil {
-			return nil, fmt.Errorf("whitelist.cidrs[%d]: %w", i, err)
+			return nil, nil, fmt.Errorf("whitelist.cidrs[%d]: %w", i, err)
 		}
 		whitelist = append(whitelist, prefix)
 	}
@@ -50,7 +60,7 @@ func newHandlerContextWithRegistry(ctx context.Context, cfg *config.Config, logg
 	})
 	go refreshSvc.Run(ctx)
 	logger.Debug().Int("rules", len(initialRules)).Msg("initialized ruleset")
-	return handler, nil
+	return handler, st, nil
 }
 
 func buildSources(cfg *config.Config, logger zerolog.Logger, observer refresh.Observer) ([]refresh.Source, []acl.Rule, error) {
