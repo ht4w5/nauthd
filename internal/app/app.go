@@ -57,7 +57,8 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) int {
 		return runTestSources(ctx, cfg, logger, stdout, stderr)
 	}
 
-	handler, err := newHandlerContext(ctx, cfg, logger)
+	metricsRegistry := metrics.NewRegistry()
+	handler, err := newHandlerContextWithRegistry(ctx, cfg, logger, metricsRegistry)
 	if err != nil {
 		logger.Error().Err(err).Msg("initialize handler failed")
 		fmt.Fprintf(stderr, "%v\n", err)
@@ -70,7 +71,6 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%v\n", err)
 		return 1
 	}
-	metricsRegistry := metrics.NewRegistry()
 	var adminLn net.Listener
 	var adminCtx context.Context
 	var adminCancel context.CancelFunc
