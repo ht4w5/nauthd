@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ht4w5/nauthd/internal/app/refresh"
 	"github.com/ht4w5/nauthd/internal/domain/acl"
 )
 
@@ -39,6 +40,7 @@ type HTTPSourceConfig struct {
 	ReasonRegex    string
 	ReasonFallback *string
 	TLS            *TLSConfig
+	Observer       refresh.Observer
 }
 
 type HTTPSource struct {
@@ -51,6 +53,7 @@ type HTTPSource struct {
 	userAgent   string
 	reasonRules acl.ReasonRules
 	client      *stdhttp.Client
+	observer    refresh.Observer
 }
 
 // NewHTTPSource validates the Source Reason rules and builds an HTTP fetcher.
@@ -90,6 +93,10 @@ func NewHTTPSource(cfg HTTPSourceConfig) (*HTTPSource, error) {
 			return stdhttp.ErrUseLastResponse
 		},
 	}
+	observer := cfg.Observer
+	if observer == nil {
+		observer = refresh.NopObserver{}
+	}
 	return &HTTPSource{
 		name:        cfg.Name,
 		url:         cfg.URL,
@@ -100,6 +107,7 @@ func NewHTTPSource(cfg HTTPSourceConfig) (*HTTPSource, error) {
 		userAgent:   cfg.UserAgent,
 		reasonRules: reasonRules,
 		client:      client,
+		observer:    observer,
 	}, nil
 }
 
@@ -148,54 +156,82 @@ func buildTransport(parsedURL *url.URL, tlsCfg *TLSConfig) (*stdhttp.Transport, 
 
 func (s *HTTPSource) Name() string { return s.name }
 
+func (s *HTTPSource) IsHTTPSource() bool { return true }
+
 func (s *HTTPSource) Load(ctx context.Context) (Result, error) {
-	for attempt := 0; ; attempt++ {
-		body, retryable, err := s.fetchAttempt(ctx)
+	maxAttempts := s.retries + 1
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return Result{}, fmt.Errorf("source %q: %w", s.name, err)
+		}
+		started := time.Now()
+		body, statusCode, retryable, err := s.fetchAttempt(ctx)
+		duration := time.Since(started)
+		s.observer.SourceFetchAttempt(refresh.SourceFetchAttempt{
+			Time:        started,
+			Source:      s.name,
+			Attempt:     attempt,
+			MaxAttempts: maxAttempts,
+			StatusCode:  statusCode,
+			Err:         err,
+			Duration:    duration,
+		})
 		if err == nil {
 			return s.parse(body)
 		}
-		if !retryable || attempt >= s.retries {
+		if !retryable || attempt >= maxAttempts {
 			return Result{}, fmt.Errorf("source %q: %w", s.name, err)
 		}
-		if waitErr := sleepBackoff(ctx, retryBackoff(attempt)); waitErr != nil {
+		backoff := retryBackoff(attempt - 1)
+		s.observer.SourceFetchRetry(refresh.SourceFetchRetry{
+			Time:        time.Now(),
+			Source:      s.name,
+			Attempt:     attempt,
+			MaxAttempts: maxAttempts,
+			Backoff:     backoff,
+			StatusCode:  statusCode,
+			Err:         err,
+		})
+		if waitErr := sleepBackoff(ctx, backoff); waitErr != nil {
 			return Result{}, fmt.Errorf("source %q: %w", s.name, waitErr)
 		}
 	}
 }
 
-func (s *HTTPSource) fetchAttempt(ctx context.Context) ([]byte, bool, error) {
+func (s *HTTPSource) fetchAttempt(ctx context.Context) ([]byte, int, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, false, err
+		return nil, 0, false, err
 	}
 	attemptCtx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	req, err := stdhttp.NewRequestWithContext(attemptCtx, stdhttp.MethodGet, s.url, nil)
 	if err != nil {
-		return nil, false, fmt.Errorf("build request: %w", err)
+		return nil, 0, false, fmt.Errorf("build request: %w", err)
 	}
 	if s.userAgent != "" {
 		req.Header.Set("User-Agent", s.userAgent)
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return nil, ctx.Err() == nil, fmt.Errorf("fetch: %w", err)
+		return nil, 0, ctx.Err() == nil, fmt.Errorf("fetch: %w", err)
 	}
 	defer resp.Body.Close()
+	statusCode := resp.StatusCode
 	switch {
-	case resp.StatusCode == stdhttp.StatusOK:
+	case statusCode == stdhttp.StatusOK:
 		body, err := io.ReadAll(io.LimitReader(resp.Body, s.maxBytes+1))
 		if err != nil {
-			return nil, ctx.Err() == nil, fmt.Errorf("read body: %w", err)
+			return nil, statusCode, ctx.Err() == nil, fmt.Errorf("read body: %w", err)
 		}
 		if int64(len(body)) > s.maxBytes {
-			return nil, false, fmt.Errorf("response body exceeds max_bytes %d", s.maxBytes)
+			return nil, statusCode, false, fmt.Errorf("response body exceeds max_bytes %d", s.maxBytes)
 		}
-		return body, false, nil
-	case resp.StatusCode == stdhttp.StatusTooManyRequests ||
-		(resp.StatusCode >= 500 && resp.StatusCode <= 599):
-		return nil, true, fmt.Errorf("unexpected HTTP status %d", resp.StatusCode)
+		return body, statusCode, false, nil
+	case statusCode == stdhttp.StatusTooManyRequests ||
+		(statusCode >= 500 && statusCode <= 599):
+		return nil, statusCode, true, fmt.Errorf("unexpected HTTP status %d", statusCode)
 	default:
-		return nil, false, fmt.Errorf("unexpected HTTP status %d", resp.StatusCode)
+		return nil, statusCode, false, fmt.Errorf("unexpected HTTP status %d", statusCode)
 	}
 }
 
