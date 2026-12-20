@@ -77,7 +77,7 @@ func (s *Service) Refresh(ctx context.Context) error {
 				Str("source", src.Name()).
 				Int("skipped", res.Skipped).
 				Int("rules", len(res.Rules)).
-				Msg("skipped malformed source entries")
+				Msg("skipped malformed source rules")
 		}
 		if err != nil {
 			return fmt.Errorf("source %q: %w", src.Name(), err)
@@ -98,9 +98,12 @@ func (s *Service) Refresh(ctx context.Context) error {
 // still running are skipped rather than queued. Errors are logged and keep the
 // last-good Ruleset active.
 func (s *Service) Run(ctx context.Context) {
-	if err := s.Refresh(ctx); err != nil && ctx.Err() == nil {
-		s.logger.Error().Err(err).Msg("refresh failed; keeping previous ruleset")
+	refreshAndLog := func() {
+		if err := s.Refresh(ctx); err != nil && ctx.Err() == nil {
+			s.logger.Error().Err(err).Msg("refresh failed; keeping previous ruleset")
+		}
 	}
+	refreshAndLog()
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
 	for {
@@ -109,9 +112,7 @@ func (s *Service) Run(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		if err := s.Refresh(ctx); err != nil && ctx.Err() == nil {
-			s.logger.Error().Err(err).Msg("refresh failed; keeping previous ruleset")
-		}
+		refreshAndLog()
 		// Drop any ticks that fired while the Refresh was still running.
 		for {
 			select {

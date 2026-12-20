@@ -10,6 +10,7 @@
 server:
   listen: "0.0.0.0:8080"
   # Upper bound for the Nauthd-Reject-Reason response header (default 2048).
+  # Must be at least 256, the maximum valid Reason size.
   max_reject_reason_bytes: 2048
 
 log:
@@ -34,7 +35,7 @@ whitelist:
 sources:
   # HTTP Source in the simple wire format. Non-200, redirects, invalid JSON,
   # oversized payloads, and malformed payload shapes fail the Refresh.
-  - name: upstream-simple
+  - name: simple-acl-source
     type: http
     format: simple
     url: "https://acl-a.example/report.json"
@@ -47,7 +48,7 @@ sources:
   # HTTP Source in the bandage-v0 wire format with optional mTLS settings.
   # ca_cert alone is valid; cert and key must be provided together; omit tls
   # entirely for plain system-root HTTPS, or use http:// only without tls.
-  - name: upstream-bandage
+  - name: bandage-acl-source
     type: http
     format: bandage-v0
     url: "https://acl-b.example/reports.json"

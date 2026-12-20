@@ -160,10 +160,10 @@ func TestAuthEndpointInlineCIDRDecisions(t *testing.T) {
 					t.Fatalf("reject reason = %q, want %q", res.rejectReason, tt.wantReason)
 				}
 				if len(res.reasonValues) != 1 {
-					t.Fatalf("reject reason header values = %v, want exactly one", res.reasonValues)
+					t.Fatalf("Reject reason values = %v, want exactly one", res.reasonValues)
 				}
 			} else if len(res.reasonValues) != 0 || res.rejectReason != "" {
-				t.Fatalf("allowed response has reject reason header %v", res.reasonValues)
+				t.Fatalf("allowed response has Reject reason %v", res.reasonValues)
 			}
 			if res.body != "" {
 				t.Fatalf("response body = %q, want empty", res.body)

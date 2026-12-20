@@ -27,50 +27,45 @@ func ValidReason(reason string) bool {
 	return true
 }
 
-// ReasonPolicy resolves candidate reasons against the built-in rules and an
+// ReasonRules resolves candidate reasons against the built-in rules and an
 // optional narrowing regex, replacing invalid candidates with the fallback.
-type ReasonPolicy struct {
+type ReasonRules struct {
 	regex    *regexp.Regexp
 	fallback string
 }
 
-func NewReasonPolicy(pattern, fallback string) (ReasonPolicy, error) {
+func NewReasonRules(pattern, fallback string) (ReasonRules, error) {
 	var re *regexp.Regexp
 	if pattern != "" {
 		compiled, err := regexp.Compile(pattern)
 		if err != nil {
-			return ReasonPolicy{}, fmt.Errorf("invalid reason_regex %q: %w", pattern, err)
+			return ReasonRules{}, fmt.Errorf("invalid reason_regex %q: %w", pattern, err)
 		}
 		re = compiled
 	}
 	if !ValidReason(fallback) {
-		return ReasonPolicy{}, fmt.Errorf(
+		return ReasonRules{}, fmt.Errorf(
 			"invalid reason_fallback %q: must be non-empty printable ASCII without colon/whitespace, at most %d bytes",
 			fallback, MaxReasonBytes,
 		)
 	}
 	if re != nil && !re.MatchString(fallback) {
-		return ReasonPolicy{}, fmt.Errorf("reason_fallback %q does not match reason_regex %q", fallback, pattern)
+		return ReasonRules{}, fmt.Errorf("reason_fallback %q does not match reason_regex %q", fallback, pattern)
 	}
-	return ReasonPolicy{regex: re, fallback: fallback}, nil
+	return ReasonRules{regex: re, fallback: fallback}, nil
 }
 
-func (p ReasonPolicy) Resolve(candidate string) string {
-	if ValidReason(candidate) && (p.regex == nil || p.regex.MatchString(candidate)) {
+func (r ReasonRules) Resolve(candidate string) string {
+	if ValidReason(candidate) && (r.regex == nil || r.regex.MatchString(candidate)) {
 		return candidate
 	}
-	return p.fallback
+	return r.fallback
 }
 
-func (p ReasonPolicy) Fallback() string { return p.fallback }
-
-// JoinReasons deduplicates and sorts reasons, then joins them with colons
-// within maxBytes, dropping whole trailing reasons that do not fit.
-func JoinReasons(reasons []string, maxBytes int) string {
-	return JoinSortedReasons(sortedUnique(reasons), maxBytes)
-}
+func (r ReasonRules) Fallback() string { return r.fallback }
 
 // JoinSortedReasons joins already sorted, unique reasons within maxBytes.
+// The first reason is always included whole, even when it exceeds maxBytes.
 func JoinSortedReasons(reasons []string, maxBytes int) string {
 	if len(reasons) == 0 {
 		return ""

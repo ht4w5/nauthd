@@ -157,7 +157,7 @@ func TestDecodeExampleConfig(t *testing.T) {
 	if len(cfg.Whitelist.CIDRs) == 0 {
 		t.Fatal("example config has no whitelist CIDRs")
 	}
-	var hasInline, hasSimple, hasBandage, hasTLS, hasReasonPolicy, hasSourceOverride bool
+	var hasInline, hasSimple, hasBandage, hasTLS, hasReasonRules, hasSourceOverride bool
 	for _, src := range cfg.Sources {
 		switch src.Type {
 		case "inline":
@@ -177,12 +177,12 @@ func TestDecodeExampleConfig(t *testing.T) {
 			}
 		}
 		if src.ReasonRegex != "" && src.ReasonFallback != nil && *src.ReasonFallback != "" {
-			hasReasonPolicy = true
+			hasReasonRules = true
 		}
 	}
-	if !hasInline || !hasSimple || !hasBandage || !hasTLS || !hasReasonPolicy || !hasSourceOverride {
-		t.Fatalf("example config coverage incomplete: inline=%t simple=%t bandage=%t tls=%t reasonPolicy=%t sourceOverride=%t",
-			hasInline, hasSimple, hasBandage, hasTLS, hasReasonPolicy, hasSourceOverride)
+	if !hasInline || !hasSimple || !hasBandage || !hasTLS || !hasReasonRules || !hasSourceOverride {
+		t.Fatalf("example config coverage incomplete: inline=%t simple=%t bandage=%t tls=%t reasonRules=%t sourceOverride=%t",
+			hasInline, hasSimple, hasBandage, hasTLS, hasReasonRules, hasSourceOverride)
 	}
 }
 
@@ -299,6 +299,22 @@ sources:
   - name: static-block
     type: inline
     max_bytes: 1024
+    entries:
+      - cidr: "203.0.113.0/24"
+`},
+		{name: "inline forbids timeout", yaml: `
+sources:
+  - name: static-block
+    type: inline
+    timeout: 5s
+    entries:
+      - cidr: "203.0.113.0/24"
+`},
+		{name: "inline forbids retries", yaml: `
+sources:
+  - name: static-block
+    type: inline
+    retries: 1
     entries:
       - cidr: "203.0.113.0/24"
 `},
@@ -421,7 +437,7 @@ sources:
 	}
 }
 
-func TestDecodeReasonPolicyValidation(t *testing.T) {
+func TestDecodeReasonRulesValidation(t *testing.T) {
 	sourceConfig := func(extra string, reason string) string {
 		return fmt.Sprintf(`
 sources:
@@ -479,6 +495,22 @@ sources:
 			t.Fatalf("Decode() error = %v, want nil", err)
 		}
 	})
+}
+
+func TestDecodeMaxRejectReasonBytesMinimum(t *testing.T) {
+	configWithCap := func(capValue int) string {
+		return strings.Replace(minimalValidConfig, "server:\n", fmt.Sprintf("server:\n  max_reject_reason_bytes: %d\n", capValue), 1)
+	}
+	if _, err := decode(t, configWithCap(256)); err != nil {
+		t.Fatalf("Decode() with max_reject_reason_bytes=256 error = %v, want nil", err)
+	}
+	for _, invalid := range []int{-1, 0, 1, 255} {
+		t.Run(fmt.Sprintf("reject %d", invalid), func(t *testing.T) {
+			if _, err := decode(t, configWithCap(invalid)); err == nil {
+				t.Fatalf("expected validation error for max_reject_reason_bytes=%d", invalid)
+			}
+		})
+	}
 }
 
 func TestDecodeServerAndLogValidation(t *testing.T) {

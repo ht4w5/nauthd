@@ -42,25 +42,25 @@ type HTTPSourceConfig struct {
 }
 
 type HTTPSource struct {
-	name      string
-	url       string
-	format    string
-	timeout   time.Duration
-	retries   int
-	maxBytes  int64
-	userAgent string
-	policy    acl.ReasonPolicy
-	client    *stdhttp.Client
+	name        string
+	url         string
+	format      string
+	timeout     time.Duration
+	retries     int
+	maxBytes    int64
+	userAgent   string
+	reasonRules acl.ReasonRules
+	client      *stdhttp.Client
 }
 
-// NewHTTPSource validates the Source reason policy and builds an HTTP fetcher.
+// NewHTTPSource validates the Source Reason rules and builds an HTTP fetcher.
 // reasonFallback defaults to name when nil.
 func NewHTTPSource(cfg HTTPSourceConfig) (*HTTPSource, error) {
 	fallback := cfg.Name
 	if cfg.ReasonFallback != nil {
 		fallback = *cfg.ReasonFallback
 	}
-	policy, err := acl.NewReasonPolicy(cfg.ReasonRegex, fallback)
+	reasonRules, err := acl.NewReasonRules(cfg.ReasonRegex, fallback)
 	if err != nil {
 		return nil, fmt.Errorf("source %q: %w", cfg.Name, err)
 	}
@@ -91,15 +91,15 @@ func NewHTTPSource(cfg HTTPSourceConfig) (*HTTPSource, error) {
 		},
 	}
 	return &HTTPSource{
-		name:      cfg.Name,
-		url:       cfg.URL,
-		format:    cfg.Format,
-		timeout:   timeout,
-		retries:   retries,
-		maxBytes:  maxBytes,
-		userAgent: cfg.UserAgent,
-		policy:    policy,
-		client:    client,
+		name:        cfg.Name,
+		url:         cfg.URL,
+		format:      cfg.Format,
+		timeout:     timeout,
+		retries:     retries,
+		maxBytes:    maxBytes,
+		userAgent:   cfg.UserAgent,
+		reasonRules: reasonRules,
+		client:      client,
 	}, nil
 }
 
@@ -202,13 +202,13 @@ func (s *HTTPSource) fetchAttempt(ctx context.Context) ([]byte, bool, error) {
 func (s *HTTPSource) parse(body []byte) (Result, error) {
 	switch s.format {
 	case "simple":
-		result, err := parseSimple(body, s.policy)
+		result, err := parseSimple(body, s.reasonRules)
 		if err != nil {
 			return result, fmt.Errorf("source %q: %w", s.name, err)
 		}
 		return result, nil
 	case "bandage-v0":
-		result, err := parseBandage(body, s.policy)
+		result, err := parseBandage(body, s.reasonRules)
 		if err != nil {
 			return result, fmt.Errorf("source %q: %w", s.name, err)
 		}

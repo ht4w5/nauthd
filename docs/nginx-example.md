@@ -16,12 +16,14 @@ whitelist, logging, refresh, reason handling, and TLS fields.
   - `Nauthd-User-Agent $http_user_agent`
 - Uses short auth timeouts (`proxy_connect_timeout 1s;`,
   `proxy_read_timeout 2s;`) and `proxy_buffer_size 8k;`, leaving headroom for the
-  default 2048-byte Reject reason cap.
+  default 2048-byte Reject reason cap. `server.max_reject_reason_bytes` must be
+  at least 256 bytes (the maximum valid Reason size), so the first whole Reason
+  always fits within the configured cap.
 - Handles auth failures fail-open with `proxy_intercept_errors on;` and
   `error_page 500 502 503 504 = @nauthd_allow;`, where `@nauthd_allow` is an
   internal location returning `200`. A 403 from nauthd is not intercepted, so it
   still denies the request.
-- Captures the reject reason header with
+- Captures the Reject reason from `Nauthd-Reject-Reason` with
   `auth_request_set $nauthd_reject_reason $upstream_http_nauthd_reject_reason;`
   and logs it with the `nauthd` `log_format`:
   `'$remote_addr "$request" $status reason="$nauthd_reject_reason"'`.

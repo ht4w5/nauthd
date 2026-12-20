@@ -83,10 +83,10 @@ func TestAuthEndpointInlineUserAgentDecisionsAndWhitelist(t *testing.T) {
 					t.Fatalf("reject reason = %q, want %q", res.rejectReason, tt.wantReason)
 				}
 				if len(res.reasonValues) != 1 {
-					t.Fatalf("reject reason header values = %v, want exactly one", res.reasonValues)
+					t.Fatalf("Reject reason values = %v, want exactly one", res.reasonValues)
 				}
 			} else if len(res.reasonValues) != 0 || res.rejectReason != "" {
-				t.Fatalf("allowed response has reject reason header %v", res.reasonValues)
+				t.Fatalf("allowed response has Reject reason %v", res.reasonValues)
 			}
 			if res.body != "" {
 				t.Fatalf("response body = %q, want empty", res.body)
@@ -189,6 +189,10 @@ func TestAuthEndpointAdditiveReasonUnionDeduplicatesAndSorts(t *testing.T) {
 	}
 }
 
+func capReason(ch string) string {
+	return strings.Repeat(ch, 256)
+}
+
 func reasonCapConfig(maxBytes int) string {
 	return fmt.Sprintf(`
 server:
@@ -202,33 +206,35 @@ sources:
     type: inline
     entries:
       - cidr: "203.0.113.0/24"
-        reason: "aaaa"
+        reason: %q
       - cidr: "203.0.113.0/25"
-        reason: "mmmm"
+        reason: %q
       - cidr: "203.0.113.1/32"
-        reason: "zzzz"
+        reason: %q
       - user_agent: "CapBot/1.0"
-        reason: "iiii"
-`, maxBytes)
+        reason: %q
+`, maxBytes, capReason("a"), capReason("m"), capReason("z"), capReason("i"))
 }
 
 func TestAuthEndpointRejectReasonByteCap(t *testing.T) {
+	two := capReason("a") + ":" + capReason("i")
+	three := two + ":" + capReason("m")
+	four := three + ":" + capReason("z")
 	tests := []struct {
 		name       string
 		maxBytes   int
 		ua         string
 		wantReason string
 	}{
-		{name: "cap smaller than first reason keeps first reason", maxBytes: 3, ua: "CapBot/1.0", wantReason: "aaaa"},
-		{name: "cap equal to first reason", maxBytes: 4, ua: "CapBot/1.0", wantReason: "aaaa"},
-		{name: "cap excludes second reason", maxBytes: 8, ua: "CapBot/1.0", wantReason: "aaaa"},
-		{name: "cap fits two reasons exactly", maxBytes: 9, ua: "CapBot/1.0", wantReason: "aaaa:iiii"},
-		{name: "cap drops third reason whole", maxBytes: 13, ua: "CapBot/1.0", wantReason: "aaaa:iiii"},
-		{name: "cap fits three reasons exactly", maxBytes: 14, ua: "CapBot/1.0", wantReason: "aaaa:iiii:mmmm"},
-		{name: "cap drops fourth reason whole", maxBytes: 18, ua: "CapBot/1.0", wantReason: "aaaa:iiii:mmmm"},
-		{name: "cap fits all four reasons exactly", maxBytes: 19, ua: "CapBot/1.0", wantReason: "aaaa:iiii:mmmm:zzzz"},
-		{name: "IP-only reasons obey cap", maxBytes: 9, ua: "", wantReason: "aaaa:mmmm"},
-		{name: "default cap generous", maxBytes: 2048, ua: "CapBot/1.0", wantReason: "aaaa:iiii:mmmm:zzzz"},
+		{name: "cap equal to first reason keeps first reason", maxBytes: 256, ua: "CapBot/1.0", wantReason: capReason("a")},
+		{name: "cap excludes second reason", maxBytes: 512, ua: "CapBot/1.0", wantReason: capReason("a")},
+		{name: "cap fits two reasons exactly", maxBytes: 513, ua: "CapBot/1.0", wantReason: two},
+		{name: "cap drops third reason whole", maxBytes: 769, ua: "CapBot/1.0", wantReason: two},
+		{name: "cap fits three reasons exactly", maxBytes: 770, ua: "CapBot/1.0", wantReason: three},
+		{name: "cap drops fourth reason whole", maxBytes: 1026, ua: "CapBot/1.0", wantReason: three},
+		{name: "cap fits all four reasons exactly", maxBytes: 1027, ua: "CapBot/1.0", wantReason: four},
+		{name: "IP-only reasons obey cap", maxBytes: 513, ua: "", wantReason: capReason("a") + ":" + capReason("m")},
+		{name: "default cap generous", maxBytes: 2048, ua: "CapBot/1.0", wantReason: four},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -118,6 +118,11 @@ func TestHTTPBandageV0SourceDecisionsAndReasonResolution(t *testing.T) {
 	      "reason": null,
 	      "target": "198.51.100.14/32",
 	      "penalty": {"action": "reject"}
+	    },
+	    {
+	      "reason": "",
+	      "target": "198.51.100.15/32",
+	      "penalty": {"action": "reject"}
 	    }
 	  ]
 	}`
@@ -149,6 +154,7 @@ func TestHTTPBandageV0SourceDecisionsAndReasonResolution(t *testing.T) {
 		{name: "invalid reason falls back", ip: "198.51.100.12", wantStatus: 403, wantReason: "bandage-fallback"},
 		{name: "missing reason falls back", ip: "198.51.100.13", wantStatus: 403, wantReason: "bandage-fallback"},
 		{name: "null reason falls back", ip: "198.51.100.14", wantStatus: 403, wantReason: "bandage-fallback"},
+		{name: "empty reason falls back", ip: "198.51.100.15", wantStatus: 403, wantReason: "bandage-fallback"},
 		{name: "unmatched client allows", ip: "198.51.100.99", ua: "Fixture", wantStatus: 200},
 	}
 	for _, tt := range tests {
@@ -263,6 +269,8 @@ func TestHTTPBandageV0PayloadFailuresKeepEmptyAllowAll(t *testing.T) {
 		{name: "top-level null", body: `null`},
 		{name: "top-level string", body: `"hello"`},
 		{name: "reports wrong type", body: `{"version":0,"reports":"nope"}`},
+		{name: "missing reports", body: `{"version":0}`},
+		{name: "null reports", body: `{"version":0,"reports":null}`},
 		{name: "non-200 status", status: stdhttp.StatusInternalServerError, body: goodPayload},
 		{name: "oversized body", body: goodPayload + strings.Repeat(" ", 200), extra: "    max_bytes: 32\n"},
 		{name: "transport error", sourceURL: "closed"},
@@ -337,7 +345,7 @@ func TestHTTPBandageV0MalformedReportsAndAllSkippedGuard(t *testing.T) {
 
 		srv, buf := startLoggedSeam(t, loadConfig(t, httpBandageConfig(source.URL, time.Hour, "")))
 		waitForDecision(t, srv, "203.0.113.21", "", 403, "reject-valid")
-		waitForLog(t, buf, "skipped malformed source entries")
+		waitForLog(t, buf, "skipped malformed source rules")
 		logs := buf.String()
 		for _, want := range []string{
 			"reports[0]: target must be a string",
@@ -365,6 +373,77 @@ func TestHTTPBandageV0MalformedReportsAndAllSkippedGuard(t *testing.T) {
 			if res.status != c.wantStatus || (c.wantStatus == 403 && res.rejectReason != c.wantReason) {
 				t.Errorf("ip=%q: got status=%d reason=%q, want %d %q", c.ip, res.status, res.rejectReason, c.wantStatus, c.wantReason)
 			}
+		}
+	})
+
+	t.Run("missing or malformed penalty is skipped with warnings", func(t *testing.T) {
+		payload := `{
+		  "version": 0,
+		  "reports": [
+		    {"target": "203.0.113.30", "reason": "missing-penalty"},
+		    {"target": "203.0.113.31", "reason": "null-penalty", "penalty": null},
+		    {"target": "203.0.113.32", "reason": "bad-penalty", "penalty": "reject"},
+		    {"target": "203.0.113.33", "reason": "missing-action", "penalty": {}},
+		    {"target": "203.0.113.34", "reason": "null-action", "penalty": {"action": null}},
+		    {"target": "203.0.113.35", "reason": "bad-action", "penalty": {"action": 1}},
+		    {"target": "203.0.113.36", "reason": "empty-action", "penalty": {"action": ""}},
+		    {"target": "203.0.113.37", "reason": "drop-reason", "penalty": {"action": "drop"}},
+		    {"target": "203.0.113.38", "reason": "limit-reason", "penalty": {"action": "limit-bandwidth"}},
+		    {"target": "203.0.113.39", "reason": "reject-valid", "penalty": {"action": "reject"}}
+		  ]
+		}`
+		source := httptest.NewServer(stdhttp.HandlerFunc(func(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+			_, _ = io.WriteString(w, payload)
+		}))
+		t.Cleanup(source.Close)
+
+		srv, buf := startLoggedSeam(t, loadConfig(t, httpBandageConfig(source.URL, time.Hour, "")))
+		waitForDecision(t, srv, "203.0.113.39", "", 403, "reject-valid")
+		waitForLog(t, buf, "skipped malformed source rules")
+		logs := buf.String()
+		for _, want := range []string{
+			`"skipped":7`,
+			"reports[0]: missing penalty",
+			"reports[1]: missing penalty",
+			"reports[2]: penalty must be an object",
+			"reports[3]: missing penalty.action",
+			"reports[4]: missing penalty.action",
+			"reports[5]: penalty.action must be a string",
+			"reports[6]: penalty.action must not be empty",
+		} {
+			if !strings.Contains(logs, want) {
+				t.Errorf("logs missing warning %q; logs=%s", want, logs)
+			}
+		}
+		for _, dropped := range []string{"203.0.113.30", "203.0.113.36", "203.0.113.37", "203.0.113.38"} {
+			res := requestAuth(t, nil, "GET", srv.URL+"/", dropped, "")
+			if res.status != 200 {
+				t.Errorf("target %s: status = %d, want allow", dropped, res.status)
+			}
+		}
+	})
+
+	t.Run("all reports with missing penalty skipped fails the source", func(t *testing.T) {
+		payload := `{
+		  "version": 0,
+		  "reports": [
+		    {"target": "203.0.113.1", "reason": "missing-penalty"},
+		    {"target": "203.0.113.2", "reason": "missing-action", "penalty": {}}
+		  ]
+		}`
+		source := httptest.NewServer(stdhttp.HandlerFunc(func(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+			_, _ = io.WriteString(w, payload)
+		}))
+		t.Cleanup(source.Close)
+
+		srv, buf := startLoggedSeam(t, loadConfig(t, httpBandageConfig(source.URL, time.Hour, "")))
+		waitForLog(t, buf, "refresh failed; keeping previous ruleset")
+		if !strings.Contains(buf.String(), "malformed and skipped") {
+			t.Fatalf("logs do not mention all-skipped failure; logs=%s", buf.String())
+		}
+		res := requestAuth(t, nil, "GET", srv.URL+"/", "203.0.113.1", "")
+		if res.status != 200 {
+			t.Fatalf("status = %d, want allow from empty Ruleset", res.status)
 		}
 	})
 

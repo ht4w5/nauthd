@@ -50,17 +50,17 @@ type WhitelistConfig struct {
 }
 
 type SourceConfig struct {
-	Name           string              `yaml:"name"`
-	Type           string              `yaml:"type"`
-	Format         string              `yaml:"format"`
-	URL            string              `yaml:"url"`
-	MaxBytes       *int64              `yaml:"max_bytes"`
-	Timeout        *time.Duration      `yaml:"timeout"`
-	Retries        *int                `yaml:"retries"`
-	ReasonRegex    string              `yaml:"reason_regex"`
-	ReasonFallback *string             `yaml:"reason_fallback"`
-	TLS            *TLSConfig          `yaml:"tls"`
-	Entries        []InlineEntryConfig `yaml:"entries"`
+	Name           string             `yaml:"name"`
+	Type           string             `yaml:"type"`
+	Format         string             `yaml:"format"`
+	URL            string             `yaml:"url"`
+	MaxBytes       *int64             `yaml:"max_bytes"`
+	Timeout        *time.Duration     `yaml:"timeout"`
+	Retries        *int               `yaml:"retries"`
+	ReasonRegex    string             `yaml:"reason_regex"`
+	ReasonFallback *string            `yaml:"reason_fallback"`
+	TLS            *TLSConfig         `yaml:"tls"`
+	Entries        []InlineRuleConfig `yaml:"entries"`
 }
 
 type TLSConfig struct {
@@ -69,7 +69,7 @@ type TLSConfig struct {
 	Key    string `yaml:"key"`
 }
 
-type InlineEntryConfig struct {
+type InlineRuleConfig struct {
 	CIDR      string `yaml:"cidr"`
 	UserAgent string `yaml:"user_agent"`
 	Reason    string `yaml:"reason"`
@@ -129,8 +129,11 @@ func (c *Config) Validate() error {
 	if strings.TrimSpace(c.Server.Listen) == "" {
 		return fmt.Errorf("server.listen must not be empty")
 	}
-	if c.Server.MaxRejectReasonBytes <= 0 {
-		return fmt.Errorf("server.max_reject_reason_bytes must be positive")
+	if c.Server.MaxRejectReasonBytes < acl.MaxReasonBytes {
+		return fmt.Errorf(
+			"server.max_reject_reason_bytes must be at least %d (maximum Reason size)",
+			acl.MaxReasonBytes,
+		)
 	}
 	switch c.Log.Level {
 	case "debug", "info", "warn", "error":
@@ -217,12 +220,12 @@ func validateSource(src *SourceConfig) error {
 	}
 }
 
-func validateReasonPolicy(src *SourceConfig) error {
+func validateReasonRules(src *SourceConfig) error {
 	fallback := src.Name
 	if src.ReasonFallback != nil {
 		fallback = *src.ReasonFallback
 	}
-	if _, err := acl.NewReasonPolicy(src.ReasonRegex, fallback); err != nil {
+	if _, err := acl.NewReasonRules(src.ReasonRegex, fallback); err != nil {
 		return err
 	}
 	return nil
@@ -250,19 +253,19 @@ func validateInlineSource(src *SourceConfig) error {
 	if len(src.Entries) == 0 {
 		return fmt.Errorf("entries must not be empty")
 	}
-	if err := validateReasonPolicy(src); err != nil {
+	if err := validateReasonRules(src); err != nil {
 		return err
 	}
-	for i, entry := range src.Entries {
-		hasCIDR := strings.TrimSpace(entry.CIDR) != ""
-		hasUA := entry.UserAgent != ""
+	for i, rule := range src.Entries {
+		hasCIDR := strings.TrimSpace(rule.CIDR) != ""
+		hasUA := rule.UserAgent != ""
 		switch {
 		case hasCIDR && hasUA:
 			return fmt.Errorf("entries[%d]: exactly one of cidr or user_agent is allowed", i)
 		case !hasCIDR && !hasUA:
 			return fmt.Errorf("entries[%d]: one of cidr or user_agent is required", i)
 		case hasCIDR:
-			if _, err := acl.ParsePrefix(entry.CIDR); err != nil {
+			if _, err := acl.ParsePrefix(rule.CIDR); err != nil {
 				return fmt.Errorf("entries[%d]: %w", i, err)
 			}
 		}
@@ -317,5 +320,5 @@ func validateHTTPSource(src *SourceConfig) error {
 	if src.Retries != nil && *src.Retries < 0 {
 		return fmt.Errorf("retries must not be negative")
 	}
-	return validateReasonPolicy(src)
+	return validateReasonRules(src)
 }

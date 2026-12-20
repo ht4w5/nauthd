@@ -26,10 +26,6 @@ func (s *Store) Load() *acl.Ruleset {
 	return s.current.Load()
 }
 
-func (s *Store) Current() *acl.Ruleset {
-	return s.current.Load()
-}
-
 func (s *Store) Swap(ruleset *acl.Ruleset) {
 	if ruleset != nil {
 		s.current.Store(ruleset)

@@ -4,7 +4,7 @@
 
 Greenfield Go service (`github.com/ht4w5/nauthd`, Go 1.27.4). It is an upstream for
 nginx `auth_request`: nginx sends each request's client IP and User-Agent, and nauthd
-answers allow/deny (plus a reason header for nginx logging on deny).
+answers allow/deny (plus a Reject reason for nginx logging on deny).
 
 Access rules come from multiple upstream ACL sources in different formats, fetched on a
 fixed interval, merged into one in-memory ruleset, and swapped in atomically.
@@ -198,7 +198,7 @@ whitelist:
     - "192.168.0.0/16"
 
 sources:
-  - name: upstream-simple
+  - name: simple-acl-source
     type: http
     format: simple
     url: "https://acl-a.example/report.json"
@@ -208,7 +208,7 @@ sources:
     reason_regex: '^[a-z0-9._-]+$'
     reason_fallback: "invalid-reason"
 
-  - name: upstream-bandage
+  - name: bandage-acl-source
     type: http
     format: bandage-v0
     url: "https://acl-b.example/reports.json"
@@ -245,8 +245,8 @@ minimum TLS 1.2. Plain HTTP or HTTPS with mTLS via these fields; no auth headers
 `server.max_reject_reason_bytes: 2048`, `refresh.http.user_agent: identity.UserAgent()`.
 
 **Config validation (strict):** unknown YAML keys rejected (KnownFields), unique source
-names, ≥1 source required, `refresh.interval > 0`, positive timeouts/retries/max_bytes/
-max_reject_reason_bytes, format enum, `type: http` requires `url` (http/https) and
+names, ≥1 source required, `refresh.interval > 0`, positive timeouts/retries/max_bytes,
+`max_reject_reason_bytes` at least 256 bytes (maximum valid Reason size), format enum, `type: http` requires `url` (http/https) and
 `format`, `type: inline` requires `entries` and forbids `url`/`format`, cert/key pairing,
 valid regexes, `reason_fallback` passes built-in validation + `reason_regex`. All static
 validation runs in `--dry-run` without network activity. Fetch uses
@@ -441,7 +441,7 @@ internal/
       merge/build/swap, keep last-good on any error, background initial fetch,
       always-serve semantics
 - [ ] `net/http` handler (+ h2c) + `authorize` use case (strict Real-IP parse/unmap,
-      bad/missing header → allow, any method/path, statuses, capped reason header)
+      bad/missing header → allow, any method/path, statuses, capped Reject reason)
 - [ ] Config loading/strict validation/defaults, pflag parsing with built-in help,
       zerolog setup (level + output dest), graceful shutdown
 - [ ] CLI modes: `--dry-run` (validate config only, exit code), `--test-sources`

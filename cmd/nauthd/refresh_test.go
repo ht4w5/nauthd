@@ -165,7 +165,11 @@ func TestHTTPSimpleSourceReasonResolution(t *testing.T) {
 	    {"target": "203.0.113.4", "reasons": ["Bad Reason", "ok"], "reasons_str": "x"},
 	    {"target": "203.0.113.5"},
 	    {"target": "203.0.113.6", "reasons": []},
-	    {"target": "203.0.113.7", "reasons_str": "ok2:bad reason"}
+	    {"target": "203.0.113.7", "reasons_str": "ok2:bad reason"},
+	    {"target": "203.0.113.8", "reasons": null},
+	    {"target": "203.0.113.9", "reasons_str": null},
+	    {"target": "203.0.113.10", "reasons_str": ""},
+	    {"target": "203.0.113.11", "reasons": [""]}
 	  ],
 	  "findings_ua": [
 	    {"target": "ReasonBot/1.0", "reasons_str": "ua1:Invalid!_x"}
@@ -211,6 +215,10 @@ sources:
 		{ip: "203.0.113.5", wantStatus: 403, wantReason: "fallback-reason"},
 		{ip: "203.0.113.6", wantStatus: 403, wantReason: "fallback-reason"},
 		{ip: "203.0.113.7", wantStatus: 403, wantReason: "fallback-reason:ok2"},
+		{ip: "203.0.113.8", wantStatus: 403, wantReason: "fallback-reason"},
+		{ip: "203.0.113.9", wantStatus: 403, wantReason: "fallback-reason"},
+		{ip: "203.0.113.10", wantStatus: 403, wantReason: "fallback-reason"},
+		{ip: "203.0.113.11", wantStatus: 403, wantReason: "fallback-reason"},
 		{ip: "198.51.100.1", ua: "ReasonBot/1.0", wantStatus: 403, wantReason: "fallback-reason:ua1"},
 		{ip: "198.51.100.1", ua: "reasonbot/1.0", wantStatus: 200},
 	}
@@ -373,7 +381,9 @@ func TestHTTPSimpleSourceMalformedEntriesAndShapeRules(t *testing.T) {
 		    {"target": "not-an-ip", "reasons": ["bad"]},
 		    {"target": "203.0.113.3", "reasons": 42},
 		    {"target": "203.0.113.1", "reasons": ["good-ip"]},
-		    {"target": "198.51.100.2/24", "reasons": ["cidr-ok"]}
+		    {"target": "198.51.100.2/24", "reasons": ["cidr-ok"]},
+		    {"target": "203.0.113.4", "reasons_str": 42},
+		    {"target": "203.0.113.5", "reasons": ["ok", 42]}
 		  ],
 		  "findings_ua": [
 		    {"target": "", "reasons": ["empty-ua"]},
@@ -387,13 +397,15 @@ func TestHTTPSimpleSourceMalformedEntriesAndShapeRules(t *testing.T) {
 		t.Cleanup(source.Close)
 		srv, buf := startLoggedSeam(t, loadConfig(t, httpSimpleConfig(source.URL, time.Hour)))
 		waitForDecision(t, srv, "203.0.113.1", "", 403, "good-ip")
-		waitForLog(t, buf, "skipped malformed source entries")
+		waitForLog(t, buf, "skipped malformed source rules")
 		logs := buf.String()
 		for _, want := range []string{
 			"findings[0]: target must be a string",
 			"findings[1]: missing target",
 			"findings[2]:",
 			"findings[3]: reasons must be an array of strings",
+			"findings[6]: reasons_str must be a string",
+			"findings[7]: reasons must be an array of strings",
 			"findings_ua[0]: empty user_agent target",
 			"findings_ua[1]: missing target",
 		} {
@@ -411,6 +423,8 @@ func TestHTTPSimpleSourceMalformedEntriesAndShapeRules(t *testing.T) {
 			{ip: "192.0.2.1", ua: "OKBot/1.0", wantStatus: 403, wantReason: "ua-ok"},
 			{ip: "impossible-target-that-is-not-an-ip", wantStatus: 200},
 			{ip: "203.0.113.3", wantStatus: 200},
+			{ip: "203.0.113.4", wantStatus: 200},
+			{ip: "203.0.113.5", wantStatus: 200},
 			{ip: "192.0.2.1", ua: "", wantStatus: 200},
 		}
 		for _, c := range checks {

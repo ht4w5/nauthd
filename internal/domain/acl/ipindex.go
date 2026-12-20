@@ -5,65 +5,123 @@ import (
 	"sort"
 )
 
-type ipNode struct {
-	child   [2]*ipNode
+type trieNode[T any] struct {
+	child [2]*trieNode[T]
+	value T
+}
+
+type addrTrie[T any] struct {
+	root4 *trieNode[T]
+	root6 *trieNode[T]
+}
+
+func newAddrTrie[T any]() addrTrie[T] {
+	return addrTrie[T]{root4: &trieNode[T]{}, root6: &trieNode[T]{}}
+}
+
+func (t addrTrie[T]) rootAndData(addr netip.Addr) (*trieNode[T], []byte, int) {
+	addr = addr.Unmap()
+	if addr.Is4() {
+		a := addr.As4()
+		return t.root4, a[:], 32
+	}
+	a := addr.As16()
+	return t.root6, a[:], 128
+}
+
+func bitAt(data []byte, i int) uint8 {
+	return (data[i/8] >> uint(7-i%8)) & 1
+}
+
+func (t addrTrie[T]) insert(prefix netip.Prefix, update func(*T)) {
+	prefix = NormalizePrefix(prefix)
+	if !prefix.IsValid() {
+		return
+	}
+	node, data, _ := t.rootAndData(prefix.Addr())
+	for i := 0; i < prefix.Bits(); i++ {
+		b := bitAt(data, i)
+		if node.child[b] == nil {
+			node.child[b] = &trieNode[T]{}
+		}
+		node = node.child[b]
+	}
+	update(&node.value)
+}
+
+// deepest returns the deepest node reached along addr's bit path.
+func (t addrTrie[T]) deepest(addr netip.Addr) *trieNode[T] {
+	node, data, totalBits := t.rootAndData(addr)
+	if node == nil {
+		return nil
+	}
+	for i := 0; i < totalBits; i++ {
+		next := node.child[bitAt(data, i)]
+		if next == nil {
+			break
+		}
+		node = next
+	}
+	return node
+}
+
+// anyNode reports whether any node along addr's bit path satisfies pred.
+func (t addrTrie[T]) anyNode(addr netip.Addr, pred func(T) bool) bool {
+	node, data, totalBits := t.rootAndData(addr)
+	if node == nil {
+		return false
+	}
+	if pred(node.value) {
+		return true
+	}
+	for i := 0; i < totalBits; i++ {
+		next := node.child[bitAt(data, i)]
+		if next == nil {
+			return false
+		}
+		node = next
+		if pred(node.value) {
+			return true
+		}
+	}
+	return false
+}
+
+type ipNodeValue struct {
 	own     []string
 	reasons []string
 	matched string
 }
 
 type ipIndex struct {
-	root4 *ipNode
-	root6 *ipNode
+	trie addrTrie[ipNodeValue]
 }
 
 func newIPIndex(rules []Rule, maxBytes int) *ipIndex {
-	idx := &ipIndex{root4: &ipNode{}, root6: &ipNode{}}
+	idx := &ipIndex{trie: newAddrTrie[ipNodeValue]()}
 	for _, rule := range rules {
 		if rule.Kind != KindCIDR || !rule.Prefix.IsValid() {
 			continue
 		}
-		prefix := NormalizePrefix(rule.Prefix)
-		if !prefix.IsValid() {
-			continue
-		}
-		var root *ipNode
-		var data []byte
-		if prefix.Addr().Is4() {
-			root = idx.root4
-			a := prefix.Addr().As4()
-			data = a[:]
-		} else {
-			root = idx.root6
-			a := prefix.Addr().As16()
-			data = a[:]
-		}
-		node := root
-		bits := prefix.Bits()
-		for i := 0; i < bits; i++ {
-			b := (data[i/8] >> uint(7-i%8)) & 1
-			if node.child[b] == nil {
-				node.child[b] = &ipNode{}
-			}
-			node = node.child[b]
-		}
-		node.own = append(node.own, rule.Reasons...)
+		idx.trie.insert(rule.Prefix, func(v *ipNodeValue) {
+			v.own = append(v.own, rule.Reasons...)
+		})
 	}
-	finalizeIPNode(idx.root4, nil, maxBytes)
-	finalizeIPNode(idx.root6, nil, maxBytes)
+	finalizeIPNode(idx.trie.root4, nil, maxBytes)
+	finalizeIPNode(idx.trie.root6, nil, maxBytes)
 	return idx
 }
 
-func finalizeIPNode(node *ipNode, inherited []string, maxBytes int) {
+func finalizeIPNode(node *trieNode[ipNodeValue], inherited []string, maxBytes int) {
 	reasons := inherited
-	if len(node.own) > 0 {
-		own := append([]string(nil), node.own...)
+	if len(node.value.own) > 0 {
+		own := append([]string(nil), node.value.own...)
 		sort.Strings(own)
 		own = sortedUnique(own)
 		reasons = MergeSortedReasons(inherited, own)
 	}
-	node.reasons = reasons
-	node.matched = JoinSortedReasons(reasons, maxBytes)
+	node.value.reasons = reasons
+	node.value.matched = JoinSortedReasons(reasons, maxBytes)
 	for i := 0; i < 2; i++ {
 		if node.child[i] != nil {
 			finalizeIPNode(node.child[i], reasons, maxBytes)
@@ -75,70 +133,21 @@ func (idx *ipIndex) lookup(ip netip.Addr) ([]string, string) {
 	if idx == nil || !ip.IsValid() {
 		return nil, ""
 	}
-	ip = ip.Unmap()
-	var node *ipNode
-	var data []byte
-	if ip.Is4() {
-		node = idx.root4
-		a := ip.As4()
-		data = a[:]
-	} else {
-		node = idx.root6
-		a := ip.As16()
-		data = a[:]
-	}
+	node := idx.trie.deepest(ip)
 	if node == nil {
 		return nil, ""
 	}
-	totalBits := len(data) * 8
-	for i := 0; i < totalBits; i++ {
-		b := (data[i/8] >> uint(7-i%8)) & 1
-		next := node.child[b]
-		if next == nil {
-			break
-		}
-		node = next
-	}
-	return node.reasons, node.matched
-}
-
-type prefixSetNode struct {
-	child    [2]*prefixSetNode
-	terminal bool
+	return node.value.reasons, node.value.matched
 }
 
 type prefixSetIndex struct {
-	root4 *prefixSetNode
-	root6 *prefixSetNode
+	trie addrTrie[bool]
 }
 
 func newPrefixSetIndex(prefixes []netip.Prefix) *prefixSetIndex {
-	idx := &prefixSetIndex{root4: &prefixSetNode{}, root6: &prefixSetNode{}}
-	for _, raw := range prefixes {
-		prefix := NormalizePrefix(raw)
-		if !prefix.IsValid() {
-			continue
-		}
-		var root *prefixSetNode
-		var data []byte
-		if prefix.Addr().Is4() {
-			root = idx.root4
-			a := prefix.Addr().As4()
-			data = a[:]
-		} else {
-			root = idx.root6
-			a := prefix.Addr().As16()
-			data = a[:]
-		}
-		node := root
-		for i := 0; i < prefix.Bits(); i++ {
-			b := (data[i/8] >> uint(7-i%8)) & 1
-			if node.child[b] == nil {
-				node.child[b] = &prefixSetNode{}
-			}
-			node = node.child[b]
-		}
-		node.terminal = true
+	idx := &prefixSetIndex{trie: newAddrTrie[bool]()}
+	for _, prefix := range prefixes {
+		idx.trie.insert(prefix, func(terminal *bool) { *terminal = true })
 	}
 	return idx
 }
@@ -147,35 +156,5 @@ func (idx *prefixSetIndex) matches(ip netip.Addr) bool {
 	if idx == nil || !ip.IsValid() {
 		return false
 	}
-	ip = ip.Unmap()
-	var node *prefixSetNode
-	var data []byte
-	if ip.Is4() {
-		node = idx.root4
-		a := ip.As4()
-		data = a[:]
-	} else {
-		node = idx.root6
-		a := ip.As16()
-		data = a[:]
-	}
-	if node == nil {
-		return false
-	}
-	if node.terminal {
-		return true
-	}
-	totalBits := len(data) * 8
-	for i := 0; i < totalBits; i++ {
-		b := (data[i/8] >> uint(7-i%8)) & 1
-		next := node.child[b]
-		if next == nil {
-			return false
-		}
-		node = next
-		if node.terminal {
-			return true
-		}
-	}
-	return false
+	return idx.trie.anyNode(ip, func(terminal bool) bool { return terminal })
 }

@@ -235,15 +235,15 @@ func buildSources(cfg *config.Config, logger zerolog.Logger) ([]refresh.Source, 
 func newSource(cfg *config.Config, srcCfg *config.SourceConfig) (refresh.Source, error) {
 	switch srcCfg.Type {
 	case "inline":
-		entries := make([]aclsource.InlineEntry, 0, len(srcCfg.Entries))
-		for _, entry := range srcCfg.Entries {
-			entries = append(entries, aclsource.InlineEntry{
-				CIDR:      entry.CIDR,
-				UserAgent: entry.UserAgent,
-				Reason:    entry.Reason,
+		rules := make([]aclsource.InlineRule, 0, len(srcCfg.Entries))
+		for _, rule := range srcCfg.Entries {
+			rules = append(rules, aclsource.InlineRule{
+				CIDR:      rule.CIDR,
+				UserAgent: rule.UserAgent,
+				Reason:    rule.Reason,
 			})
 		}
-		src, err := aclsource.NewInlineSource(srcCfg.Name, srcCfg.ReasonRegex, srcCfg.ReasonFallback, entries)
+		src, err := aclsource.NewInlineSource(srcCfg.Name, srcCfg.ReasonRegex, srcCfg.ReasonFallback, rules)
 		if err != nil {
 			return nil, err
 		}

@@ -1,16 +1,16 @@
 package acl
 
-type uaEntry struct {
+type uaRule struct {
 	reasons []string
 	matched string
 }
 
 type uaIndex struct {
-	entries map[string]uaEntry
+	rules map[string]uaRule
 }
 
 func newUAIndex(rules []Rule, maxBytes int) *uaIndex {
-	idx := &uaIndex{entries: make(map[string]uaEntry)}
+	idx := &uaIndex{rules: make(map[string]uaRule)}
 	own := make(map[string][]string)
 	for _, rule := range rules {
 		if rule.Kind != KindUserAgent || rule.UserAgent == "" {
@@ -20,7 +20,7 @@ func newUAIndex(rules []Rule, maxBytes int) *uaIndex {
 	}
 	for ua, reasons := range own {
 		resolved := sortedUnique(reasons)
-		idx.entries[ua] = uaEntry{
+		idx.rules[ua] = uaRule{
 			reasons: resolved,
 			matched: JoinSortedReasons(resolved, maxBytes),
 		}
@@ -32,9 +32,9 @@ func (idx *uaIndex) lookup(ua string) ([]string, string) {
 	if idx == nil || ua == "" {
 		return nil, ""
 	}
-	entry, ok := idx.entries[ua]
+	rule, ok := idx.rules[ua]
 	if !ok {
 		return nil, ""
 	}
-	return entry.reasons, entry.matched
+	return rule.reasons, rule.matched
 }
