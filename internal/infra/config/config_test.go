@@ -328,6 +328,59 @@ sources:
 	}
 }
 
+func TestDecodeRejectsNonPositiveSourceOverrides(t *testing.T) {
+	base := func(extra string) string {
+		return fmt.Sprintf(`
+sources:
+  - name: remote-simple
+    type: http
+    format: simple
+    url: "http://acl.example/report.json"
+%s`, extra)
+	}
+	tests := []struct {
+		name string
+		yaml string
+	}{
+		{name: "http zero timeout", yaml: base("    timeout: 0s\n")},
+		{name: "http negative timeout", yaml: base("    timeout: -1s\n")},
+		{name: "http zero max_bytes", yaml: base("    max_bytes: 0\n")},
+		{name: "http negative max_bytes", yaml: base("    max_bytes: -1\n")},
+		{name: "http negative retries", yaml: base("    retries: -1\n")},
+		{name: "inline zero max_bytes", yaml: `
+sources:
+  - name: static-block
+    type: inline
+    max_bytes: 0
+    entries:
+      - cidr: "203.0.113.0/24"
+`},
+		{name: "inline zero timeout", yaml: `
+sources:
+  - name: static-block
+    type: inline
+    timeout: 0s
+    entries:
+      - cidr: "203.0.113.0/24"
+`},
+		{name: "inline retries", yaml: `
+sources:
+  - name: static-block
+    type: inline
+    retries: 0
+    entries:
+      - cidr: "203.0.113.0/24"
+`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := decode(t, tt.yaml); err == nil {
+				t.Fatal("expected config error")
+			}
+		})
+	}
+}
+
 func TestDecodeReasonPolicyValidation(t *testing.T) {
 	sourceConfig := func(extra string, reason string) string {
 		return fmt.Sprintf(`

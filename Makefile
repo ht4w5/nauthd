@@ -15,7 +15,7 @@ LDFLAGS := -s -w \
 	-X $(IDENTITY_PKG).buildDate=$(BUILD_DATE) \
 	-X $(IDENTITY_PKG).dirtyFlag=$(DIRTY)
 
-.PHONY: build test test-race lint run clean
+.PHONY: build test test-race lint run dry-run test-sources clean
 
 build:
 	@mkdir -p $(BIN_DIR)
@@ -33,6 +33,12 @@ lint:
 
 run: build
 	$(BIN) --config $(CONFIG)
+
+dry-run: build
+	$(BIN) --config $(CONFIG) --dry-run
+
+test-sources: build
+	$(BIN) --config $(CONFIG) --test-sources
 
 clean:
 	rm -rf $(BIN_DIR)

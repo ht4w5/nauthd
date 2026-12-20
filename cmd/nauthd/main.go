@@ -29,11 +29,13 @@ import (
 )
 
 type options struct {
-	configPath string
-	listen     string
-	logLevel   string
-	logFormat  string
-	version    bool
+	configPath  string
+	listen      string
+	logLevel    string
+	logFormat   string
+	dryRun      bool
+	testSources bool
+	version     bool
 }
 
 func main() {
@@ -52,6 +54,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&opts.listen, "listen", "", "override server.listen from config")
 	fs.StringVar(&opts.logLevel, "log-level", "info", "zerolog level: debug|info|warn|error")
 	fs.StringVar(&opts.logFormat, "log-format", "json", "json|console")
+	fs.BoolVarP(&opts.dryRun, "dry-run", "d", false, "load and validate config, then exit (no server, no fetch)")
+	fs.BoolVarP(&opts.testSources, "test-sources", "t", false, "fetch and parse all configured sources once, print counts, exit nonzero on error")
 	fs.BoolVar(&opts.version, "version", false, "print identity summary and exit")
 
 	if err := fs.Parse(args); err != nil {
@@ -90,6 +94,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		cfg.Server.Listen = opts.listen
 	}
+	if opts.dryRun {
+		return 0
+	}
 
 	logger, closer, err := newLogger(cfg.Log, levelOverride, opts.logFormat)
 	if err != nil {
@@ -97,6 +104,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer closer.Close()
+
+	if opts.testSources {
+		return runTestSources(ctx, cfg, logger, stdout, stderr)
+	}
 
 	handler, err := newHandlerContext(ctx, cfg, logger)
 	if err != nil {
@@ -211,64 +222,111 @@ func buildSources(cfg *config.Config, logger zerolog.Logger) ([]refresh.Source, 
 	sources := make([]refresh.Source, 0, len(cfg.Sources))
 	initialRules := make([]acl.Rule, 0)
 	for i := range cfg.Sources {
-		srcCfg := &cfg.Sources[i]
-		switch srcCfg.Type {
-		case "inline":
-			entries := make([]aclsource.InlineEntry, 0, len(srcCfg.Entries))
-			for _, entry := range srcCfg.Entries {
-				entries = append(entries, aclsource.InlineEntry{
-					CIDR:      entry.CIDR,
-					UserAgent: entry.UserAgent,
-					Reason:    entry.Reason,
-				})
-			}
-			src, err := aclsource.NewInlineSource(srcCfg.Name, srcCfg.ReasonRegex, srcCfg.ReasonFallback, entries)
-			if err != nil {
-				return nil, nil, err
-			}
-			result, err := src.Load(context.Background())
-			if err != nil {
-				return nil, nil, err
-			}
-			for _, warning := range result.Warnings {
-				logger.Warn().Str("source", srcCfg.Name).Msg(warning)
-			}
-			initialRules = append(initialRules, result.Rules...)
-			sources = append(sources, src)
-		case "http":
-			userAgent := cfg.Refresh.HTTP.UserAgent
-			if userAgent == "" {
-				userAgent = identity.UserAgent()
-			}
-			var tlsCfg *aclsource.TLSConfig
-			if srcCfg.TLS != nil {
-				tlsCfg = &aclsource.TLSConfig{
-					CACert: srcCfg.TLS.CACert,
-					Cert:   srcCfg.TLS.Cert,
-					Key:    srcCfg.TLS.Key,
-				}
-			}
-			src, err := aclsource.NewHTTPSource(aclsource.HTTPSourceConfig{
-				Name:           srcCfg.Name,
-				URL:            srcCfg.URL,
-				Format:         srcCfg.Format,
-				Timeout:        cfg.EffectiveTimeout(srcCfg),
-				Retries:        cfg.EffectiveRetries(srcCfg),
-				MaxBytes:       cfg.EffectiveMaxBytes(srcCfg),
-				UserAgent:      userAgent,
-				ReasonRegex:    srcCfg.ReasonRegex,
-				ReasonFallback: srcCfg.ReasonFallback,
-				TLS:            tlsCfg,
-			})
-			if err != nil {
-				return nil, nil, err
-			}
-			sources = append(sources, src)
-		default:
-			return nil, nil, fmt.Errorf("source %q: unsupported type %q", srcCfg.Name, srcCfg.Type)
+		src, rules, err := buildSource(cfg, &cfg.Sources[i], logger)
+		if err != nil {
+			return nil, nil, err
 		}
+		initialRules = append(initialRules, rules...)
+		sources = append(sources, src)
 	}
 	return sources, initialRules, nil
+}
+
+func newSource(cfg *config.Config, srcCfg *config.SourceConfig) (refresh.Source, error) {
+	switch srcCfg.Type {
+	case "inline":
+		entries := make([]aclsource.InlineEntry, 0, len(srcCfg.Entries))
+		for _, entry := range srcCfg.Entries {
+			entries = append(entries, aclsource.InlineEntry{
+				CIDR:      entry.CIDR,
+				UserAgent: entry.UserAgent,
+				Reason:    entry.Reason,
+			})
+		}
+		src, err := aclsource.NewInlineSource(srcCfg.Name, srcCfg.ReasonRegex, srcCfg.ReasonFallback, entries)
+		if err != nil {
+			return nil, err
+		}
+		return src, nil
+	case "http":
+		userAgent := cfg.Refresh.HTTP.UserAgent
+		if userAgent == "" {
+			userAgent = identity.UserAgent()
+		}
+		var tlsCfg *aclsource.TLSConfig
+		if srcCfg.TLS != nil {
+			tlsCfg = &aclsource.TLSConfig{
+				CACert: srcCfg.TLS.CACert,
+				Cert:   srcCfg.TLS.Cert,
+				Key:    srcCfg.TLS.Key,
+			}
+		}
+		src, err := aclsource.NewHTTPSource(aclsource.HTTPSourceConfig{
+			Name:           srcCfg.Name,
+			URL:            srcCfg.URL,
+			Format:         srcCfg.Format,
+			Timeout:        cfg.EffectiveTimeout(srcCfg),
+			Retries:        cfg.EffectiveRetries(srcCfg),
+			MaxBytes:       cfg.EffectiveMaxBytes(srcCfg),
+			UserAgent:      userAgent,
+			ReasonRegex:    srcCfg.ReasonRegex,
+			ReasonFallback: srcCfg.ReasonFallback,
+			TLS:            tlsCfg,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return src, nil
+	default:
+		return nil, fmt.Errorf("source %q: unsupported type %q", srcCfg.Name, srcCfg.Type)
+	}
+}
+
+func buildSource(cfg *config.Config, srcCfg *config.SourceConfig, logger zerolog.Logger) (refresh.Source, []acl.Rule, error) {
+	src, err := newSource(cfg, srcCfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	if srcCfg.Type != "inline" {
+		return src, nil, nil
+	}
+	result, err := src.Load(context.Background())
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, warning := range result.Warnings {
+		logger.Warn().Str("source", srcCfg.Name).Msg(warning)
+	}
+	return src, result.Rules, nil
+}
+
+func runTestSources(ctx context.Context, cfg *config.Config, logger zerolog.Logger, stdout, stderr io.Writer) int {
+	failed := false
+	for i := range cfg.Sources {
+		srcCfg := &cfg.Sources[i]
+		src, err := newSource(cfg, srcCfg)
+		if err != nil {
+			failed = true
+			fmt.Fprintf(stdout, "source %s: rules=0 skipped=0 error=%v\n", srcCfg.Name, err)
+			fmt.Fprintf(stderr, "source %s: %v\n", srcCfg.Name, err)
+			continue
+		}
+		result, err := src.Load(ctx)
+		for _, warning := range result.Warnings {
+			logger.Warn().Str("source", src.Name()).Msg(warning)
+		}
+		if err != nil {
+			failed = true
+			fmt.Fprintf(stdout, "source %s: rules=%d skipped=%d error=%v\n", src.Name(), len(result.Rules), result.Skipped, err)
+			fmt.Fprintf(stderr, "source %s: %v\n", src.Name(), err)
+			continue
+		}
+		fmt.Fprintf(stdout, "source %s: rules=%d skipped=%d\n", src.Name(), len(result.Rules), result.Skipped)
+	}
+	if failed {
+		return 1
+	}
+	return 0
 }
 
 func serve(ctx context.Context, ln net.Listener, srv *stdhttp.Server, logger zerolog.Logger) error {

@@ -54,8 +54,8 @@ type SourceConfig struct {
 	Type           string              `yaml:"type"`
 	Format         string              `yaml:"format"`
 	URL            string              `yaml:"url"`
-	MaxBytes       int64               `yaml:"max_bytes"`
-	Timeout        time.Duration       `yaml:"timeout"`
+	MaxBytes       *int64              `yaml:"max_bytes"`
+	Timeout        *time.Duration      `yaml:"timeout"`
 	Retries        *int                `yaml:"retries"`
 	ReasonRegex    string              `yaml:"reason_regex"`
 	ReasonFallback *string             `yaml:"reason_fallback"`
@@ -180,8 +180,8 @@ func (c *Config) Validate() error {
 // EffectiveMaxBytes returns the Source max_bytes override or the refresh.http
 // default when unset.
 func (c *Config) EffectiveMaxBytes(src *SourceConfig) int64 {
-	if src.MaxBytes > 0 {
-		return src.MaxBytes
+	if src.MaxBytes != nil {
+		return *src.MaxBytes
 	}
 	return c.Refresh.HTTP.MaxBytes
 }
@@ -189,8 +189,8 @@ func (c *Config) EffectiveMaxBytes(src *SourceConfig) int64 {
 // EffectiveTimeout returns the Source timeout override or the refresh.http
 // default when unset.
 func (c *Config) EffectiveTimeout(src *SourceConfig) time.Duration {
-	if src.Timeout > 0 {
-		return src.Timeout
+	if src.Timeout != nil {
+		return *src.Timeout
 	}
 	return c.Refresh.HTTP.Timeout
 }
@@ -238,10 +238,10 @@ func validateInlineSource(src *SourceConfig) error {
 	if src.TLS != nil {
 		return fmt.Errorf("inline source forbids tls")
 	}
-	if src.MaxBytes != 0 {
+	if src.MaxBytes != nil {
 		return fmt.Errorf("inline source forbids max_bytes")
 	}
-	if src.Timeout != 0 {
+	if src.Timeout != nil {
 		return fmt.Errorf("inline source forbids timeout")
 	}
 	if src.Retries != nil {
@@ -308,10 +308,10 @@ func validateHTTPSource(src *SourceConfig) error {
 			return err
 		}
 	}
-	if src.MaxBytes < 0 {
+	if src.MaxBytes != nil && *src.MaxBytes <= 0 {
 		return fmt.Errorf("max_bytes must be positive")
 	}
-	if src.Timeout < 0 {
+	if src.Timeout != nil && *src.Timeout <= 0 {
 		return fmt.Errorf("timeout must be positive")
 	}
 	if src.Retries != nil && *src.Retries < 0 {
