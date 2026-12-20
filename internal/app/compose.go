@@ -16,9 +16,14 @@ import (
 	"github.com/ht4w5/nauthd/internal/infra/aclsource"
 	"github.com/ht4w5/nauthd/internal/infra/config"
 	infrahttp "github.com/ht4w5/nauthd/internal/infra/http"
+	"github.com/ht4w5/nauthd/internal/infra/metrics"
 )
 
 func newHandlerContext(ctx context.Context, cfg *config.Config, logger zerolog.Logger) (stdhttp.Handler, error) {
+	return newHandlerContextWithRegistry(ctx, cfg, logger, metrics.NewRegistry())
+}
+
+func newHandlerContextWithRegistry(ctx context.Context, cfg *config.Config, logger zerolog.Logger, registry *metrics.Registry) (stdhttp.Handler, error) {
 	observer := newLogObserver(logger)
 	sources, initialRules, err := buildSources(cfg, logger, observer)
 	if err != nil {
@@ -35,7 +40,7 @@ func newHandlerContext(ctx context.Context, cfg *config.Config, logger zerolog.L
 	ruleset := acl.NewRuleset(initialRules, whitelist, cfg.Server.MaxRejectReasonBytes)
 	st := store.New(ruleset)
 	authz := authorize.New(st)
-	handler := infrahttp.NewHandler(authz)
+	handler := infrahttp.NewHandler(authz, newAuthObserver(registry, logger))
 	refreshSvc := refresh.New(st, refresh.Config{
 		Sources:              sources,
 		Whitelist:            whitelist,
