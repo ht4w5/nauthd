@@ -4,9 +4,13 @@
 
 **Blocked by:** 06 (Strict config validation and operator CLI modes)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Example nauthd config is valid under `--dry-run` and covers all supported Source types, whitelist, logging, refresh settings, reason handling, and TLS fields.
-- [ ] Example nginx config passes `nginx -t` on nginx/1.30.8 and demonstrates `auth_request` using HTTP/2 to nauthd with the required `Nauthd-Real-IP`/`Nauthd-User-Agent` headers, request body disabled, and `proxy_buffer_size 8k`.
-- [ ] End-to-end check shows allowed requests reach the backend, denied requests get 403 with `Nauthd-Reject-Reason` recorded via the example `log_format`, and stopping nauthd results in nginx fail-open allowing the request (or the example fallback adjusted and re-verified).
-- [ ] The example nginx configuration, fail-open runtime verification, and any fallback adjustment are documented in the repository.
+- [x] Example nauthd config is valid under `--dry-run` and covers all supported Source types, whitelist, logging, refresh settings, reason handling, and TLS fields.
+- [x] Example nginx config passes `nginx -t` on nginx/1.30.8 and demonstrates `auth_request` using HTTP/2 to nauthd with the required `Nauthd-Real-IP`/`Nauthd-User-Agent` headers, request body disabled, and `proxy_buffer_size 8k`.
+- [x] End-to-end check shows allowed requests reach the backend, denied requests get 403 with `Nauthd-Reject-Reason` recorded via the example `log_format`, and stopping nauthd results in nginx fail-open allowing the request (or the example fallback adjusted and re-verified).
+- [x] The example nginx configuration, fail-open runtime verification, and any fallback adjustment are documented in the repository.
+
+## Comments
+
+Implemented on integration branch `feat/nauthd` (commit `9a77df9`, merged via integration branch). Acceptance criteria verified with `go test ./...`, `go test -race ./...`, and `make build`; code review fixes applied in `df9d42b`. Ticket closed.

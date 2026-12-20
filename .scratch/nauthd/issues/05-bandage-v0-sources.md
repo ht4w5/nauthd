@@ -4,9 +4,13 @@
 
 **Blocked by:** 03 (Refresh from `simple` HTTP Sources)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] An HTTP `bandage-v0` Source with `version: 0` denies targets from `penalty.action == "reject"` reports and allows targets of `drop` and `limit-bandwidth` reports; the Reject reason uses `report.reason` (or fallback when invalid/regex-failing).
-- [ ] Reports with `expires_at` in the past or `null` are treated identically (expiry ignored); timestamps, tracker, sample, rule, and chain are ignored; missing or non-zero `version` fails the payload.
-- [ ] Malformed individual reports are skipped with a warning; an all-skipped non-empty Source fails the Refresh; payload/transport/size errors keep the last-good Ruleset.
-- [ ] Behavior is verified through the assembled HTTP seam with fixture-shaped payloads served by `httptest`, and merged correctly alongside `simple` and inline Sources.
+- [x] An HTTP `bandage-v0` Source with `version: 0` denies targets from `penalty.action == "reject"` reports and allows targets of `drop` and `limit-bandwidth` reports; the Reject reason uses `report.reason` (or fallback when invalid/regex-failing).
+- [x] Reports with `expires_at` in the past or `null` are treated identically (expiry ignored); timestamps, tracker, sample, rule, and chain are ignored; missing or non-zero `version` fails the payload.
+- [x] Malformed individual reports are skipped with a warning; an all-skipped non-empty Source fails the Refresh; payload/transport/size errors keep the last-good Ruleset.
+- [x] Behavior is verified through the assembled HTTP seam with fixture-shaped payloads served by `httptest`, and merged correctly alongside `simple` and inline Sources.
+
+## Comments
+
+Implemented on integration branch `feat/nauthd` (commit `3216d76`, merged via integration branch). Acceptance criteria verified with `go test ./...`, `go test -race ./...`, and `make build`; code review fixes applied in `df9d42b`. Ticket closed.

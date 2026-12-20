@@ -4,11 +4,15 @@
 
 **Blocked by:** 02 (User-Agent Rules, Whitelist, and additive Reject reason)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Running with an HTTP `simple` Source allows/denies according to the fetched `findings` and `findings_ua` Rules after the initial background Refresh, with identity-default outbound User-Agent observable at the Source.
-- [ ] `reasons` Reasons are applied; when `reasons` is absent, `reasons_str` is split on colon; `findings_whitelisted` and unrelated fields are ignored; reasons still undergo built-in validation/regex/fallback.
-- [ ] Only 200 succeeds; 3xx is never followed and fails the Source; non-JSON or wrong top-level shape fails; oversized body fails without excessive memory use; per-attempt timeout applies.
-- [ ] Malformed entries are skipped with a warning; an all-skipped non-empty Source fails the Refresh; missing one array is treated as empty while missing both fails.
-- [ ] A failing Refresh leaves the previous Ruleset serving unchanged; a successful Refresh swaps in the merged multi-Source Ruleset (union of Reasons across Sources); initial fetch failure leaves the empty allow-all Ruleset; a Refresh still running at the next tick prevents overlap (missed tick skipped).
-- [ ] The Refresh lifecycle (background initial fetch, swap, last-good retention, serialization) is verified through the assembled HTTP seam with `httptest` Sources and passes under `-race` with concurrent requests.
+- [x] Running with an HTTP `simple` Source allows/denies according to the fetched `findings` and `findings_ua` Rules after the initial background Refresh, with identity-default outbound User-Agent observable at the Source.
+- [x] `reasons` Reasons are applied; when `reasons` is absent, `reasons_str` is split on colon; `findings_whitelisted` and unrelated fields are ignored; reasons still undergo built-in validation/regex/fallback.
+- [x] Only 200 succeeds; 3xx is never followed and fails the Source; non-JSON or wrong top-level shape fails; oversized body fails without excessive memory use; per-attempt timeout applies.
+- [x] Malformed entries are skipped with a warning; an all-skipped non-empty Source fails the Refresh; missing one array is treated as empty while missing both fails.
+- [x] A failing Refresh leaves the previous Ruleset serving unchanged; a successful Refresh swaps in the merged multi-Source Ruleset (union of Reasons across Sources); initial fetch failure leaves the empty allow-all Ruleset; a Refresh still running at the next tick prevents overlap (missed tick skipped).
+- [x] The Refresh lifecycle (background initial fetch, swap, last-good retention, serialization) is verified through the assembled HTTP seam with `httptest` Sources and passes under `-race` with concurrent requests.
+
+## Comments
+
+Implemented on integration branch `feat/nauthd` (commit `09d65f4`, merged via integration branch). Acceptance criteria verified with `go test ./...`, `go test -race ./...`, and `make build`; code review fixes applied in `df9d42b`. Ticket closed.

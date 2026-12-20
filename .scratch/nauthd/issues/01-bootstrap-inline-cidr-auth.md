@@ -4,11 +4,15 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `make build` produces a binary whose `--version` prints the injected identity summary and whose default HTTP User-Agent matches the identity User-Agent.
-- [ ] Running with an inline CIDR config allows unmatched clients and denies matching clients (IPv4, IPv6, and IPv4-mapped IPv6) with `403` and the expected `Nauthd-Reject-Reason` header; allowed responses have no reason header and no body.
-- [ ] Missing, malformed, or multi-value `Nauthd-Real-IP` (port, brackets, CIDR, comma list, zone) results in allow; any HTTP method and path are accepted with the body ignored.
-- [ ] Inline entry reasons are validated by built-in rules (printable ASCII, no colon/CR/LF/control/whitespace, ≤256 bytes) and by `reason_regex`; invalid or missing reasons are replaced by `reason_fallback` while the Rule still lives; invalid fallback fails config loading.
-- [ ] Malformed inline entries (unparseable CIDR or missing required fields) fail config validation; pflag's built-in help is shown; graceful shutdown drains in-flight requests on termination signals.
-- [ ] Behavior is tested through the assembled HTTP seam (httptest-style requests) and passes under `-race`; identity/Makefile behavior is verified.
+- [x] `make build` produces a binary whose `--version` prints the injected identity summary and whose default HTTP User-Agent matches the identity User-Agent.
+- [x] Running with an inline CIDR config allows unmatched clients and denies matching clients (IPv4, IPv6, and IPv4-mapped IPv6) with `403` and the expected `Nauthd-Reject-Reason` header; allowed responses have no reason header and no body.
+- [x] Missing, malformed, or multi-value `Nauthd-Real-IP` (port, brackets, CIDR, comma list, zone) results in allow; any HTTP method and path are accepted with the body ignored.
+- [x] Inline entry reasons are validated by built-in rules (printable ASCII, no colon/CR/LF/control/whitespace, ≤256 bytes) and by `reason_regex`; invalid or missing reasons are replaced by `reason_fallback` while the Rule still lives; invalid fallback fails config loading.
+- [x] Malformed inline entries (unparseable CIDR or missing required fields) fail config validation; pflag's built-in help is shown; graceful shutdown drains in-flight requests on termination signals.
+- [x] Behavior is tested through the assembled HTTP seam (httptest-style requests) and passes under `-race`; identity/Makefile behavior is verified.
+
+## Comments
+
+Implemented on integration branch `feat/nauthd` (commit `bd9370d`, merged via integration branch). Acceptance criteria verified with `go test ./...`, `go test -race ./...`, and `make build`; code review fixes applied in `df9d42b`. Ticket closed.
