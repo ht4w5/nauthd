@@ -1,0 +1,352 @@
+package config
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ht4w5/nauthd/internal/identity"
+)
+
+const minimalValidConfig = `
+server:
+  listen: "127.0.0.1:8080"
+log:
+  level: debug
+  output: stdout
+sources:
+  - name: static-block
+    type: inline
+    entries:
+      - cidr: "203.0.113.0/24"
+        reason: "static-cidr-block"
+`
+
+func decode(t *testing.T, contents string) (*Config, error) {
+	t.Helper()
+	return Decode(strings.NewReader(contents))
+}
+
+func mustDecode(t *testing.T, contents string) *Config {
+	t.Helper()
+	cfg, err := decode(t, contents)
+	if err != nil {
+		t.Fatalf("Decode() error = %v", err)
+	}
+	return cfg
+}
+
+func TestDecodeDefaults(t *testing.T) {
+	cfg := mustDecode(t, `
+sources:
+  - name: static-block
+    type: inline
+    entries:
+      - cidr: "203.0.113.0/24"
+`)
+	if cfg.Server.Listen != "0.0.0.0:8080" {
+		t.Fatalf("server.listen = %q, want default 0.0.0.0:8080", cfg.Server.Listen)
+	}
+	if cfg.Server.MaxRejectReasonBytes != 2048 {
+		t.Fatalf("server.max_reject_reason_bytes = %d, want 2048", cfg.Server.MaxRejectReasonBytes)
+	}
+	if cfg.Log.Level != "info" || cfg.Log.Output != "stderr" {
+		t.Fatalf("log = %+v, want info/stderr", cfg.Log)
+	}
+	if cfg.Refresh.Interval != 60*time.Second {
+		t.Fatalf("refresh.interval = %v, want 60s", cfg.Refresh.Interval)
+	}
+	if cfg.Refresh.HTTP.Timeout != 10*time.Second {
+		t.Fatalf("refresh.http.timeout = %v, want 10s", cfg.Refresh.HTTP.Timeout)
+	}
+	if cfg.Refresh.HTTP.Retries != 2 {
+		t.Fatalf("refresh.http.retries = %d, want 2", cfg.Refresh.HTTP.Retries)
+	}
+	if cfg.Refresh.HTTP.MaxBytes != 8*1024*1024 {
+		t.Fatalf("refresh.http.max_bytes = %d, want 8 MiB", cfg.Refresh.HTTP.MaxBytes)
+	}
+	if cfg.Refresh.HTTP.UserAgent != identity.UserAgent() {
+		t.Fatalf("refresh.http.user_agent = %q, want identity.UserAgent() %q", cfg.Refresh.HTTP.UserAgent, identity.UserAgent())
+	}
+}
+
+func TestDecodeValidConfigAndDurationOverrides(t *testing.T) {
+	cfg := mustDecode(t, `
+server:
+  listen: "127.0.0.1:9090"
+  max_reject_reason_bytes: 512
+log:
+  level: warn
+  output: /tmp/nauthd.log
+refresh:
+  interval: 5s
+  http:
+    timeout: 3s
+    retries: 0
+    max_bytes: 1024
+    user_agent: "custom-agent"
+whitelist:
+  cidrs:
+    - "10.0.0.0/8"
+sources:
+  - name: static-block
+    type: inline
+    reason_regex: "^[a-z-]+$"
+    entries:
+      - cidr: "203.0.113.0/24"
+        reason: "static-block"
+`)
+	if cfg.Refresh.Interval != 5*time.Second || cfg.Refresh.HTTP.Timeout != 3*time.Second {
+		t.Fatalf("durations not decoded: %+v", cfg.Refresh)
+	}
+	if cfg.Refresh.HTTP.Retries != 0 || cfg.Refresh.HTTP.MaxBytes != 1024 || cfg.Refresh.HTTP.UserAgent != "custom-agent" {
+		t.Fatalf("refresh.http = %+v", cfg.Refresh.HTTP)
+	}
+	if cfg.Server.MaxRejectReasonBytes != 512 || cfg.Log.Output != "/tmp/nauthd.log" {
+		t.Fatalf("cfg = %+v", cfg)
+	}
+}
+
+func TestDecodeExampleConfig(t *testing.T) {
+	cfg, err := Load("../../../config.example.yaml")
+	if err != nil {
+		t.Fatalf("Load(config.example.yaml) error = %v", err)
+	}
+	if len(cfg.Sources) == 0 {
+		t.Fatal("example config has no sources")
+	}
+}
+
+func TestDecodeRejectsUnknownKeys(t *testing.T) {
+	tests := []struct {
+		name string
+		yaml string
+	}{
+		{name: "top level", yaml: minimalValidConfig + "\nbogus: true\n"},
+		{name: "server", yaml: strings.Replace(minimalValidConfig, "server:\n", "server:\n  bogus: true\n", 1)},
+		{name: "source", yaml: strings.Replace(minimalValidConfig, "  - name: static-block\n", "  - name: static-block\n    bogus: true\n", 1)},
+		{name: "entry", yaml: strings.Replace(minimalValidConfig, "        reason: \"static-cidr-block\"\n", "        reason: \"static-cidr-block\"\n        bogus: true\n", 1)},
+		{name: "refresh http", yaml: strings.Replace(minimalValidConfig, "sources:\n", "refresh:\n  http:\n    bogus: true\nsources:\n", 1)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := decode(t, tt.yaml); err == nil {
+				t.Fatal("expected unknown key error")
+			}
+		})
+	}
+}
+
+func TestDecodeRejectsMalformedSourcesAndEntries(t *testing.T) {
+	tests := []struct {
+		name string
+		yaml string
+	}{
+		{name: "no sources", yaml: "server:\n  listen: \"127.0.0.1:8080\"\n"},
+		{name: "empty source name", yaml: `
+sources:
+  - type: inline
+    entries:
+      - cidr: "203.0.113.0/24"
+`},
+		{name: "duplicate source names", yaml: `
+sources:
+  - name: dup
+    type: inline
+    entries:
+      - cidr: "203.0.113.0/24"
+  - name: dup
+    type: inline
+    entries:
+      - cidr: "198.51.100.0/24"
+`},
+		{name: "missing type", yaml: `
+sources:
+  - name: static-block
+    entries:
+      - cidr: "203.0.113.0/24"
+`},
+		{name: "http type unsupported", yaml: `
+sources:
+  - name: remote
+    type: http
+    format: simple
+    url: "http://example.test/report.json"
+`},
+		{name: "inline forbids url", yaml: `
+sources:
+  - name: static-block
+    type: inline
+    url: "http://example.test/report.json"
+    entries:
+      - cidr: "203.0.113.0/24"
+`},
+		{name: "inline forbids format", yaml: `
+sources:
+  - name: static-block
+    type: inline
+    format: simple
+    entries:
+      - cidr: "203.0.113.0/24"
+`},
+		{name: "inline forbids tls", yaml: `
+sources:
+  - name: static-block
+    type: inline
+    tls:
+      ca_cert: "/tmp/ca.pem"
+    entries:
+      - cidr: "203.0.113.0/24"
+`},
+		{name: "inline forbids max_bytes", yaml: `
+sources:
+  - name: static-block
+    type: inline
+    max_bytes: 1024
+    entries:
+      - cidr: "203.0.113.0/24"
+`},
+		{name: "empty entries", yaml: `
+sources:
+  - name: static-block
+    type: inline
+    entries: []
+`},
+		{name: "entry missing cidr", yaml: `
+sources:
+  - name: static-block
+    type: inline
+    entries:
+      - reason: "static-cidr-block"
+`},
+		{name: "entry unparseable cidr", yaml: `
+sources:
+  - name: static-block
+    type: inline
+    entries:
+      - cidr: "not-a-cidr"
+        reason: "static-cidr-block"
+`},
+		{name: "entry plain IP is not CIDR", yaml: `
+sources:
+  - name: static-block
+    type: inline
+    entries:
+      - cidr: "203.0.113.7"
+        reason: "static-cidr-block"
+`},
+		{name: "entry user_agent unsupported", yaml: `
+sources:
+  - name: static-block
+    type: inline
+    entries:
+      - user_agent: "BadBot/1.0"
+        reason: "static-ua-block"
+`},
+		{name: "entry both cidr and user_agent", yaml: `
+sources:
+  - name: static-block
+    type: inline
+    entries:
+      - cidr: "203.0.113.0/24"
+        user_agent: "BadBot/1.0"
+        reason: "both"
+`},
+		{name: "invalid whitelist cidr", yaml: `
+whitelist:
+  cidrs:
+    - "not-a-cidr"
+sources:
+  - name: static-block
+    type: inline
+    entries:
+      - cidr: "203.0.113.0/24"
+`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := decode(t, tt.yaml); err == nil {
+				t.Fatal("expected config error")
+			}
+		})
+	}
+}
+
+func TestDecodeReasonPolicyValidation(t *testing.T) {
+	sourceConfig := func(extra string, reason string) string {
+		return fmt.Sprintf(`
+sources:
+  - name: static-block
+    type: inline
+%s    entries:
+      - cidr: "203.0.113.0/24"
+        reason: %q
+`, extra, reason)
+	}
+
+	t.Run("missing reason is allowed and falls back at load", func(t *testing.T) {
+		if _, err := decode(t, sourceConfig("", "")); err != nil {
+			t.Fatalf("Decode() error = %v, want nil", err)
+		}
+	})
+	t.Run("invalid candidate reason is allowed and falls back", func(t *testing.T) {
+		if _, err := decode(t, sourceConfig("", "bad reason:with colon")); err != nil {
+			t.Fatalf("Decode() error = %v, want nil", err)
+		}
+	})
+	t.Run("invalid regex fails", func(t *testing.T) {
+		if _, err := decode(t, sourceConfig("    reason_regex: \"[\"\n", "ok")); err == nil {
+			t.Fatal("expected invalid regex error")
+		}
+	})
+
+	invalidFallbacks := []struct {
+		name    string
+		extra   string
+		fallbac string
+	}{
+		{name: "empty explicit fallback", extra: "    reason_fallback: \"\"\n", fallbac: ""},
+		{name: "colon fallback", extra: "    reason_fallback: \"bad:fallback\"\n", fallbac: "bad:fallback"},
+		{name: "whitespace fallback", extra: "    reason_fallback: \"bad fallback\"\n", fallbac: "bad fallback"},
+		{name: "non-ascii fallback", extra: "    reason_fallback: \"caf\\u00e9\"\n", fallbac: "café"},
+		{name: "too long fallback", extra: "    reason_fallback: \"" + strings.Repeat("a", 257) + "\"\n", fallbac: strings.Repeat("a", 257)},
+		{name: "regex mismatch fallback", extra: "    reason_regex: \"^[a-z]+$\"\n    reason_fallback: \"UPPER\"\n", fallbac: "UPPER"},
+		{name: "default name fails built-in", extra: "", fallbac: "ignored"},
+	}
+	for _, tt := range invalidFallbacks {
+		t.Run(tt.name, func(t *testing.T) {
+			yaml := sourceConfig(tt.extra, "ok")
+			if tt.name == "default name fails built-in" {
+				yaml = strings.Replace(yaml, "name: static-block", "name: \"bad:name\"", 1)
+			}
+			if _, err := decode(t, yaml); err == nil {
+				t.Fatal("expected invalid fallback error")
+			}
+		})
+	}
+
+	t.Run("default source name fallback valid", func(t *testing.T) {
+		if _, err := decode(t, sourceConfig("    reason_regex: \"^[a-z-]+$\"\n", "Invalid")); err != nil {
+			t.Fatalf("Decode() error = %v, want nil", err)
+		}
+	})
+}
+
+func TestDecodeServerAndLogValidation(t *testing.T) {
+	badConfigs := []string{
+		strings.Replace(minimalValidConfig, `listen: "127.0.0.1:8080"`, `listen: ""`, 1),
+		strings.Replace(minimalValidConfig, "server:\n", "server:\n  max_reject_reason_bytes: 0\n", 1),
+		strings.Replace(minimalValidConfig, "level: debug", "level: trace", 1),
+		strings.Replace(minimalValidConfig, "output: stdout", `output: ""`, 1),
+		strings.Replace(minimalValidConfig, "sources:\n", "refresh:\n  interval: 0s\nsources:\n", 1),
+		strings.Replace(minimalValidConfig, "sources:\n", "refresh:\n  http:\n    timeout: 0s\nsources:\n", 1),
+		strings.Replace(minimalValidConfig, "sources:\n", "refresh:\n  http:\n    retries: -1\nsources:\n", 1),
+		strings.Replace(minimalValidConfig, "sources:\n", "refresh:\n  http:\n    max_bytes: 0\nsources:\n", 1),
+	}
+	for i, yaml := range badConfigs {
+		if _, err := decode(t, yaml); err == nil {
+			t.Errorf("case %d: expected validation error", i)
+		}
+	}
+}

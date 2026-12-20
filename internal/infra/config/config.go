@@ -1,0 +1,226 @@
+// Package config loads and validates nauthd's strict YAML configuration.
+package config
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/ht4w5/nauthd/internal/domain/acl"
+	"github.com/ht4w5/nauthd/internal/identity"
+)
+
+type Config struct {
+	Server    ServerConfig    `yaml:"server"`
+	Log       LogConfig       `yaml:"log"`
+	Refresh   RefreshConfig   `yaml:"refresh"`
+	Whitelist WhitelistConfig `yaml:"whitelist"`
+	Sources   []SourceConfig  `yaml:"sources"`
+}
+
+type ServerConfig struct {
+	Listen               string `yaml:"listen"`
+	MaxRejectReasonBytes int    `yaml:"max_reject_reason_bytes"`
+}
+
+type LogConfig struct {
+	Level  string `yaml:"level"`
+	Output string `yaml:"output"`
+}
+
+type RefreshConfig struct {
+	Interval time.Duration `yaml:"interval"`
+	HTTP     HTTPDefaults  `yaml:"http"`
+}
+
+type HTTPDefaults struct {
+	Timeout   time.Duration `yaml:"timeout"`
+	Retries   int           `yaml:"retries"`
+	MaxBytes  int64         `yaml:"max_bytes"`
+	UserAgent string        `yaml:"user_agent"`
+}
+
+type WhitelistConfig struct {
+	CIDRs []string `yaml:"cidrs"`
+}
+
+type SourceConfig struct {
+	Name           string              `yaml:"name"`
+	Type           string              `yaml:"type"`
+	Format         string              `yaml:"format"`
+	URL            string              `yaml:"url"`
+	MaxBytes       int64               `yaml:"max_bytes"`
+	Timeout        time.Duration       `yaml:"timeout"`
+	Retries        *int                `yaml:"retries"`
+	ReasonRegex    string              `yaml:"reason_regex"`
+	ReasonFallback *string             `yaml:"reason_fallback"`
+	TLS            *TLSConfig          `yaml:"tls"`
+	Entries        []InlineEntryConfig `yaml:"entries"`
+}
+
+type TLSConfig struct {
+	CACert string `yaml:"ca_cert"`
+	Cert   string `yaml:"cert"`
+	Key    string `yaml:"key"`
+}
+
+type InlineEntryConfig struct {
+	CIDR      string `yaml:"cidr"`
+	UserAgent string `yaml:"user_agent"`
+	Reason    string `yaml:"reason"`
+}
+
+func Defaults() Config {
+	return Config{
+		Server: ServerConfig{
+			Listen:               "0.0.0.0:8080",
+			MaxRejectReasonBytes: acl.DefaultMaxRejectReasonBytes,
+		},
+		Log: LogConfig{
+			Level:  "info",
+			Output: "stderr",
+		},
+		Refresh: RefreshConfig{
+			Interval: 60 * time.Second,
+			HTTP: HTTPDefaults{
+				Timeout:   10 * time.Second,
+				Retries:   2,
+				MaxBytes:  8 * 1024 * 1024,
+				UserAgent: identity.UserAgent(),
+			},
+		},
+	}
+}
+
+func Load(path string) (*Config, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open config %q: %w", path, err)
+	}
+	defer f.Close()
+	return Decode(f)
+}
+
+func Decode(r io.Reader) (*Config, error) {
+	cfg := Defaults()
+	dec := yaml.NewDecoder(r)
+	dec.KnownFields(true)
+	if err := dec.Decode(&cfg); err != nil {
+		if err == io.EOF {
+			return nil, fmt.Errorf("config is empty")
+		}
+		return nil, fmt.Errorf("parse config: %w", err)
+	}
+	if cfg.Refresh.HTTP.UserAgent == "" {
+		cfg.Refresh.HTTP.UserAgent = identity.UserAgent()
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+func (c *Config) Validate() error {
+	if strings.TrimSpace(c.Server.Listen) == "" {
+		return fmt.Errorf("server.listen must not be empty")
+	}
+	if c.Server.MaxRejectReasonBytes <= 0 {
+		return fmt.Errorf("server.max_reject_reason_bytes must be positive")
+	}
+	switch c.Log.Level {
+	case "debug", "info", "warn", "error":
+	default:
+		return fmt.Errorf("log.level must be one of debug, info, warn, error (got %q)", c.Log.Level)
+	}
+	if strings.TrimSpace(c.Log.Output) == "" {
+		return fmt.Errorf("log.output must not be empty")
+	}
+	if c.Refresh.Interval <= 0 {
+		return fmt.Errorf("refresh.interval must be positive")
+	}
+	if c.Refresh.HTTP.Timeout <= 0 {
+		return fmt.Errorf("refresh.http.timeout must be positive")
+	}
+	if c.Refresh.HTTP.Retries < 0 {
+		return fmt.Errorf("refresh.http.retries must not be negative")
+	}
+	if c.Refresh.HTTP.MaxBytes <= 0 {
+		return fmt.Errorf("refresh.http.max_bytes must be positive")
+	}
+	for i, raw := range c.Whitelist.CIDRs {
+		if _, err := acl.ParsePrefix(raw); err != nil {
+			return fmt.Errorf("whitelist.cidrs[%d]: %w", i, err)
+		}
+	}
+	if len(c.Sources) == 0 {
+		return fmt.Errorf("at least one source is required")
+	}
+	seenNames := make(map[string]struct{}, len(c.Sources))
+	for i := range c.Sources {
+		src := &c.Sources[i]
+		if strings.TrimSpace(src.Name) == "" {
+			return fmt.Errorf("sources[%d].name must not be empty", i)
+		}
+		if _, dup := seenNames[src.Name]; dup {
+			return fmt.Errorf("duplicate source name %q", src.Name)
+		}
+		seenNames[src.Name] = struct{}{}
+		if err := validateSource(src); err != nil {
+			return fmt.Errorf("source %q: %w", src.Name, err)
+		}
+	}
+	return nil
+}
+
+func validateSource(src *SourceConfig) error {
+	if src.Type != "inline" {
+		if src.Type == "" {
+			return fmt.Errorf("type is required")
+		}
+		return fmt.Errorf("unsupported type %q (only inline is supported)", src.Type)
+	}
+	if src.URL != "" {
+		return fmt.Errorf("inline source forbids url")
+	}
+	if src.Format != "" {
+		return fmt.Errorf("inline source forbids format")
+	}
+	if src.TLS != nil {
+		return fmt.Errorf("inline source forbids tls")
+	}
+	if src.MaxBytes != 0 {
+		return fmt.Errorf("inline source forbids max_bytes")
+	}
+	if src.Timeout != 0 {
+		return fmt.Errorf("inline source forbids timeout")
+	}
+	if src.Retries != nil {
+		return fmt.Errorf("inline source forbids retries")
+	}
+	if len(src.Entries) == 0 {
+		return fmt.Errorf("entries must not be empty")
+	}
+	fallback := src.Name
+	if src.ReasonFallback != nil {
+		fallback = *src.ReasonFallback
+	}
+	if _, err := acl.NewReasonPolicy(src.ReasonRegex, fallback); err != nil {
+		return err
+	}
+	for i, entry := range src.Entries {
+		if entry.UserAgent != "" {
+			return fmt.Errorf("entries[%d]: user_agent entries are not supported", i)
+		}
+		if strings.TrimSpace(entry.CIDR) == "" {
+			return fmt.Errorf("entries[%d]: cidr is required", i)
+		}
+		if _, err := acl.ParsePrefix(entry.CIDR); err != nil {
+			return fmt.Errorf("entries[%d]: %w", i, err)
+		}
+	}
+	return nil
+}
