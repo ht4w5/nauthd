@@ -121,6 +121,40 @@ func TestCLIInvalidFlagsAndMissingDefaultConfig(t *testing.T) {
 	}
 }
 
+func TestCLIDryRunRejectsMalformedServerListen(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte(`
+server:
+  listen: "127.0.0.1:notaport"
+log:
+  level: error
+  output: stderr
+sources:
+  - name: static-block
+    type: inline
+    entries:
+      - cidr: "203.0.113.0/24"
+        reason: "static-cidr-block"
+`), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), []string{"--dry-run", "--config", cfgPath}, &stdout, &stderr)
+	if code == 0 {
+		t.Fatal("expected nonzero exit for malformed server.listen")
+	}
+	errOut := stderr.String()
+	for _, want := range []string{"server.listen", "port", "must be numeric"} {
+		if !strings.Contains(errOut, want) {
+			t.Fatalf("stderr = %q, missing %q", errOut, want)
+		}
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want empty", stdout.String())
+	}
+}
+
 func TestCLIDryRunShortFlagAndTestSourcesDefaultConfig(t *testing.T) {
 	t.Run("short dry-run flag accepts valid config", func(t *testing.T) {
 		dir := t.TempDir()

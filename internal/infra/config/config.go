@@ -138,8 +138,11 @@ func (c *Config) Validate() error {
 	if strings.TrimSpace(c.Server.Listen) == "" {
 		return fmt.Errorf("server.listen must not be empty")
 	}
+	if err := validateListenAddr(c.Server.Listen); err != nil {
+		return fmt.Errorf("server.listen %q: %w", c.Server.Listen, err)
+	}
 	if strings.TrimSpace(c.Admin.Listen) != "" {
-		if err := validateAdminListen(c.Admin.Listen); err != nil {
+		if err := validateListenAddr(c.Admin.Listen); err != nil {
 			return fmt.Errorf("admin.listen %q: %w", c.Admin.Listen, err)
 		}
 	}
@@ -221,7 +224,7 @@ func (c *Config) EffectiveRetries(src *SourceConfig) int {
 	return c.Refresh.HTTP.Retries
 }
 
-func validateAdminListen(raw string) error {
+func validateListenAddr(raw string) error {
 	if strings.ContainsAny(raw, " \t\r\n") {
 		return fmt.Errorf("must not contain whitespace")
 	}

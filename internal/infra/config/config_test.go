@@ -163,7 +163,28 @@ func TestDecodeOptionalAdminListener(t *testing.T) {
 	}
 }
 
-func TestDecodeAdminListenValidation(t *testing.T) {
+func TestDecodeListenValidation(t *testing.T) {
+	sections := []struct {
+		name       string
+		withListen func(addr string) string
+		listen     func(*Config) string
+	}{
+		{
+			name: "server",
+			withListen: func(addr string) string {
+				return strings.Replace(minimalValidConfig, `listen: "127.0.0.1:8080"`, fmt.Sprintf("listen: %q", addr), 1)
+			},
+			listen: func(cfg *Config) string { return cfg.Server.Listen },
+		},
+		{
+			name: "admin",
+			withListen: func(addr string) string {
+				return minimalValidConfig + fmt.Sprintf("admin:\n  listen: %q\n", addr)
+			},
+			listen: func(cfg *Config) string { return cfg.Admin.Listen },
+		},
+	}
+
 	valid := []string{
 		"127.0.0.1:9090",
 		":9090",
@@ -172,15 +193,6 @@ func TestDecodeAdminListenValidation(t *testing.T) {
 		"127.0.0.1:0",
 		"0.0.0.0:65535",
 	}
-	for _, addr := range valid {
-		t.Run("accept "+addr, func(t *testing.T) {
-			cfg := mustDecode(t, minimalValidConfig+"admin:\n  listen: \""+addr+"\"\n")
-			if cfg.Admin.Listen != addr {
-				t.Fatalf("admin.listen = %q, want %q", cfg.Admin.Listen, addr)
-			}
-		})
-	}
-
 	invalid := []string{
 		"not-an-address",
 		"127.0.0.1:badport",
@@ -195,10 +207,27 @@ func TestDecodeAdminListenValidation(t *testing.T) {
 		"local host:9090",
 		"127.0.0.1 :9090",
 	}
-	for _, addr := range invalid {
-		t.Run("reject "+addr, func(t *testing.T) {
-			if _, err := decode(t, minimalValidConfig+"admin:\n  listen: \""+addr+"\"\n"); err == nil {
-				t.Fatalf("Decode() with admin.listen=%q returned nil error, want validation error", addr)
+
+	for _, section := range sections {
+		t.Run(section.name, func(t *testing.T) {
+			for _, addr := range valid {
+				t.Run("accept "+addr, func(t *testing.T) {
+					cfg := mustDecode(t, section.withListen(addr))
+					if got := section.listen(cfg); got != addr {
+						t.Fatalf("%s.listen = %q, want %q", section.name, got, addr)
+					}
+				})
+			}
+			for _, addr := range invalid {
+				t.Run("reject "+addr, func(t *testing.T) {
+					_, err := decode(t, section.withListen(addr))
+					if err == nil {
+						t.Fatalf("Decode() with %s.listen=%q returned nil error, want validation error", section.name, addr)
+					}
+					if !strings.Contains(err.Error(), section.name+".listen") {
+						t.Fatalf("Decode() with %s.listen=%q error = %q, want it to name %s.listen", section.name, addr, err, section.name)
+					}
+				})
 			}
 		})
 	}
