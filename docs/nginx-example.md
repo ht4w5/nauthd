@@ -17,7 +17,9 @@ includeable snippets:
   handling and Reject reason capture. Set `auth_request off;` in a location that
   must bypass nauthd.
 
-Adjust the upstream port in `nauthd.conf` to match nauthd's `server.listen`.
+Adjust the upstream address in `nauthd.conf` to match nauthd's `server.listen`
+(TCP `host:port` or `unix:/absolute/path`; see
+[Unix socket transport](#unix-socket-transport)).
 
 ## What the nginx example does
 
@@ -84,10 +86,73 @@ while connecting to upstream for `subrequest: "/_nauthd_auth"`
 User-Agent `BadBot/1.0` returned `200` with the backend body and the access log
 recorded `200 reason=""`.
 
+## Unix socket transport
+
+nauthd's `server.listen` and optional `admin.listen` accept a Unix socket
+address in addition to TCP `host:port`: `unix:` followed by an absolute path,
+mirroring nginx's own upstream syntax (for example
+`unix:/run/nauthd/nauthd.sock`). The `--listen` flag accepts the same form. In
+config:
+
+```yaml
+server:
+  listen: "unix:/run/nauthd/nauthd.sock"
+  socket_mode: "0660"   # optional, default 0660
+```
+
+`socket_mode` is an optional 3-4 digit octal value (at most `0777`) for the
+`server` and `admin` sections, defaulting to `0660`; setting it while that
+section's listen address is TCP is a validation error. The permissions are
+applied with `chmod` after bind, so the result does not depend on the process
+umask. Relative paths, paths containing whitespace, and paths longer than 107
+bytes are rejected during config validation. nauthd never creates the socket's
+parent directory: provide it with the shared volume, systemd
+`RuntimeDirectory=`, or a manual `mkdir` first. A leftover stale socket file is
+unlinked and rebound on startup, a live listener on the same path makes
+startup refuse, and graceful shutdown removes the socket file if it is still
+the one this instance bound. `docs/adr/0003-unix-socket-listener.md` records the
+lifecycle policy.
+
+Switching nginx to the socket changes only the upstream `server` line in
+`deploy/nauthd.conf`:
+
+```nginx
+upstream nauthd {
+    server unix:/run/nauthd/nauthd.sock;
+    keepalive 16;
+}
+```
+
+`proxy_http_version 2;` (h2c), keepalive, and `deploy/nauthd_auth.conf` need no
+changes. The [Unix socket runtime findings](#unix-socket-runtime-findings)
+above record the e2e verification: allow, deny-by-User-Agent, and deny-by-CIDR
+returned the same statuses and logged Reject reasons as the TCP pass, h2c
+negotiated unchanged, and fail-open worked after nauthd was stopped.
+
+### Two-container shared-volume recipe
+
+When nginx and nauthd run as separate containers on one host, mount one shared
+volume carrying the socket directory into both containers at the same path (for
+example `/run/nauthd`) and point nginx at `unix:/run/nauthd/nauthd.sock`. The
+socket directory must already exist in the volume before nauthd starts; nauthd
+only creates the socket file inside it. Choose one permission recipe:
+
+- **Matching `user:`/GID with the default `0660`**: run both containers with
+  the same `user:` UID/GID and make the shared socket directory accessible to
+  that identity (writable by nauthd for creating and removing the socket, and
+  traversable by the nginx worker). Keep the default `socket_mode: 0660` (or set
+  it explicitly); only that user/group can connect to the socket.
+- **Root-owned volume with `socket_mode: 0666`**: when the containers use
+  different UIDs/GIDs, set `socket_mode: 0666` on the nauthd listener and keep
+  the shared volume directory owned by root, restricting which containers can
+  mount or traverse it. As with the Postgres Unix socket directory pattern, the
+  directory itself is the access boundary; the socket file is connectable by
+  any process identity that can reach it.
+
 ## Runtime verification
 
-Verified as a non-root user with nginx/1.30.8 using a temporary nginx prefix,
-temporary configs/logs, and unprivileged ports:
+Verified TCP pass as a non-root user with nginx/1.30.8 using a temporary nginx
+prefix, temporary configs/logs, and unprivileged ports:
 
 - nginx HTTP listener: `127.0.0.1:18080`
 - nauthd test listener: `127.0.0.1:18081`
@@ -95,6 +160,10 @@ temporary configs/logs, and unprivileged ports:
 
 The test nauthd config contained inline Rules denying CIDR `127.0.0.2/32`
 (`cidr-block`) and exact User-Agent `BadBot/1.0` (`ua-block`).
+
+The results below are the TCP pass; the Unix socket pass over a
+temporary-directory socket is recorded in
+[Unix socket runtime findings](#unix-socket-runtime-findings) above.
 
 Results:
 

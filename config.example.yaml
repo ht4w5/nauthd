@@ -9,6 +9,16 @@
 
 server:
   listen: "0.0.0.0:8080"
+  # Unix socket alternative to TCP: a "unix:" prefix followed by an absolute
+  # path, mirroring nginx's upstream syntax. nauthd never creates the socket's
+  # parent directory; provide it first (for example with a shared container
+  # volume).
+  #   listen: "unix:/run/nauthd/nauthd.sock"
+  # Socket file mode applied after bind: 3 or 4 octal digits, at most 0777
+  # (default 0660). Only valid when listen is a unix: address. Use 0666 on a
+  # root-owned shared volume when nginx and nauthd use different UIDs/GIDs; see
+  # docs/nginx-example.md.
+  #   socket_mode: "0660"
   # Upper bound for the Nauthd-Reject-Reason response header (default 2048).
   # Must be at least 256, the maximum valid Reason size.
   max_reject_reason_bytes: 2048
@@ -20,6 +30,9 @@ server:
 # firewall rules.
 # admin:
 #   listen: "127.0.0.1:9090"
+#   # Unix socket alternative (same syntax and lifecycle as server.listen):
+#   #   listen: "unix:/run/nauthd/admin.sock"
+#   #   socket_mode: "0660"   # optional, default 0660; unix: listen only
 
 log:
   level: info          # debug | info | warn | error
