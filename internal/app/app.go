@@ -66,7 +66,18 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	socketMode := cfg.EffectiveServerSocketMode()
+	socketMode, err := cfg.EffectiveServerSocketMode()
+	if err != nil {
+		logger.Error().Err(err).Msg("server socket mode invalid")
+		fmt.Fprintf(stderr, "%v\n", err)
+		return 1
+	}
+	adminSocketMode, err := cfg.EffectiveAdminSocketMode()
+	if err != nil {
+		logger.Error().Err(err).Msg("admin socket mode invalid")
+		fmt.Fprintf(stderr, "%v\n", err)
+		return 1
+	}
 	ln, err := listen.New(cfg.Server.Listen, socketMode)
 	if err != nil {
 		logger.Error().Err(err).Msg("listen failed")
@@ -77,7 +88,6 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) int {
 	var adminCtx context.Context
 	var adminCancel context.CancelFunc
 	var adminDone chan struct{}
-	adminSocketMode := cfg.EffectiveAdminSocketMode()
 	if strings.TrimSpace(cfg.Admin.Listen) != "" {
 		adminLn, err = listen.New(cfg.Admin.Listen, adminSocketMode)
 		if err != nil {
@@ -98,7 +108,7 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) int {
 		Int("sources", len(cfg.Sources)).
 		Int("whitelist_entries", len(cfg.Whitelist.CIDRs)).
 		Int("max_reject_reason_bytes", cfg.Server.MaxRejectReasonBytes)
-	if strings.HasPrefix(cfg.Server.Listen, "unix:") {
+	if listen.IsUnix(cfg.Server.Listen) {
 		startup = startup.Str("socket_mode", fmt.Sprintf("%04o", socketMode))
 	}
 	if adminLn != nil {
@@ -106,7 +116,7 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) int {
 	} else if strings.TrimSpace(cfg.Admin.Listen) != "" {
 		startup = startup.Str("admin.listen", cfg.Admin.Listen)
 	}
-	if strings.HasPrefix(cfg.Admin.Listen, "unix:") {
+	if listen.IsUnix(cfg.Admin.Listen) {
 		startup = startup.Str("admin.socket_mode", fmt.Sprintf("%04o", adminSocketMode))
 	}
 	startup.Msg("starting nauthd")

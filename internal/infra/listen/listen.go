@@ -17,20 +17,26 @@ const maxUnixSocketPathLen = 107
 
 const unixProbeTimeout = 250 * time.Millisecond
 
+// IsUnix reports whether rawAddr is a unix:/path listen address.
+func IsUnix(rawAddr string) bool {
+	return strings.HasPrefix(rawAddr, "unix:")
+}
+
 // New returns a listener for rawAddr: a unix:/absolute/path address gets the
 // full Unix socket lifecycle, while any other address is bound as TCP.
 func New(rawAddr string, mode os.FileMode) (net.Listener, error) {
-	path, ok := strings.CutPrefix(rawAddr, "unix:")
-	if !ok {
+	if !IsUnix(rawAddr) {
 		return net.Listen("tcp", rawAddr)
 	}
-	if err := validateUnixPath(path); err != nil {
+	path, _ := strings.CutPrefix(rawAddr, "unix:")
+	if err := ValidateUnixPath(path); err != nil {
 		return nil, fmt.Errorf("invalid listen address %q: %w", rawAddr, err)
 	}
 	return newUnix(path, mode)
 }
 
-func validateUnixPath(path string) error {
+// ValidateUnixPath validates a Unix socket path (without the unix: prefix).
+func ValidateUnixPath(path string) error {
 	if path == "" {
 		return fmt.Errorf("unix socket path must not be empty")
 	}

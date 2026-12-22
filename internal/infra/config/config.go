@@ -16,6 +16,7 @@ import (
 
 	"github.com/ht4w5/nauthd/internal/domain/acl"
 	"github.com/ht4w5/nauthd/internal/identity"
+	"github.com/ht4w5/nauthd/internal/infra/listen"
 )
 
 type Config struct {
@@ -207,32 +208,32 @@ func (c *Config) Validate() error {
 
 // EffectiveServerSocketMode returns the configured Unix socket mode or the
 // default 0660 when socket_mode is unset.
-func (c *Config) EffectiveServerSocketMode() os.FileMode {
-	return effectiveSocketMode(c.Server.SocketMode)
+func (c *Config) EffectiveServerSocketMode() (os.FileMode, error) {
+	return effectiveSocketMode("server", c.Server.SocketMode)
 }
 
 // EffectiveAdminSocketMode returns the configured admin Unix socket mode or
 // the default 0660 when socket_mode is unset.
-func (c *Config) EffectiveAdminSocketMode() os.FileMode {
-	return effectiveSocketMode(c.Admin.SocketMode)
+func (c *Config) EffectiveAdminSocketMode() (os.FileMode, error) {
+	return effectiveSocketMode("admin", c.Admin.SocketMode)
 }
 
-func effectiveSocketMode(raw string) os.FileMode {
+func effectiveSocketMode(section, raw string) (os.FileMode, error) {
 	if raw == "" {
-		return os.FileMode(0o660)
+		return os.FileMode(0o660), nil
 	}
 	mode, err := parseSocketMode(raw)
 	if err != nil {
-		return os.FileMode(0o660)
+		return 0, fmt.Errorf("%s.socket_mode %q: %w", section, raw, err)
 	}
-	return mode
+	return mode, nil
 }
 
-func validateSocketModeSetting(section, listen, mode string) error {
+func validateSocketModeSetting(section, addr, mode string) error {
 	if mode == "" {
 		return nil
 	}
-	if !strings.HasPrefix(listen, "unix:") {
+	if !listen.IsUnix(addr) {
 		return fmt.Errorf("%s.socket_mode is only allowed when %s.listen is a unix socket", section, section)
 	}
 	if _, err := parseSocketMode(mode); err != nil {
@@ -289,20 +290,9 @@ func validateListenAddr(raw string) error {
 	if strings.ContainsAny(raw, " \t\r\n") {
 		return fmt.Errorf("must not contain whitespace")
 	}
-	if path, ok := strings.CutPrefix(raw, "unix:"); ok {
-		if path == "" {
-			return fmt.Errorf("unix socket path must not be empty")
-		}
-		if strings.ContainsRune(path, 0) {
-			return fmt.Errorf("unix socket path must not contain NUL")
-		}
-		if !strings.HasPrefix(path, "/") {
-			return fmt.Errorf("unix socket path %q must be an absolute path", path)
-		}
-		if len(path) > 107 {
-			return fmt.Errorf("unix socket path must be at most 107 bytes, got %d", len(path))
-		}
-		return nil
+	if listen.IsUnix(raw) {
+		path, _ := strings.CutPrefix(raw, "unix:")
+		return listen.ValidateUnixPath(path)
 	}
 	host, port, err := net.SplitHostPort(raw)
 	if err != nil {

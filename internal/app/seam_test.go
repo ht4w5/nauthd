@@ -222,6 +222,40 @@ admin:
 `, authSocketPath, adminSocketPath, adminExtra)
 }
 
+func unixInlineInfoLogConfig(socketPath, logPath string) string {
+	return fmt.Sprintf(`
+server:
+  listen: "unix:%s"
+log:
+  level: info
+  output: %q
+sources:
+  - name: static-block
+    type: inline
+    entries:
+      - cidr: "203.0.113.0/24"
+        reason: "static-cidr-block"
+`, socketPath, logPath)
+}
+
+func unixAdminInfoLogConfig(authSocketPath, adminSocketPath, logPath, adminExtra string) string {
+	return fmt.Sprintf(`
+server:
+  listen: "unix:%s"
+log:
+  level: info
+  output: %q
+admin:
+  listen: "unix:%s"
+%ssources:
+  - name: static-block
+    type: inline
+    entries:
+      - cidr: "203.0.113.0/24"
+        reason: "static-cidr-block"
+`, authSocketPath, logPath, adminSocketPath, adminExtra)
+}
+
 func unixHTTPClient(socketPath string) *stdhttp.Client {
 	tr := &stdhttp.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -285,6 +319,50 @@ func writeStaleUnixSocket(t *testing.T, socketPath string) {
 	if err := ln.Close(); err != nil {
 		t.Fatalf("close stale unix socket: %v", err)
 	}
+}
+
+func requireLogSubstrings(t *testing.T, logs string, wants ...string) {
+	t.Helper()
+	for _, want := range wants {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("log missing %q: %q", want, logs)
+		}
+	}
+}
+
+func requireSingleStartupLogEvent(t *testing.T, logPath string) (map[string]any, string) {
+	t.Helper()
+	logData, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read log file: %v", err)
+	}
+	logs := string(logData)
+	events := parseLogEvents(t, logs)
+	starts := findLogEvents(events, "starting nauthd")
+	if len(starts) != 1 {
+		t.Fatalf("starting nauthd events = %d, want 1; logs=%s", len(starts), logs)
+	}
+	return starts[0], logs
+}
+
+var staleUnixPathCases = []struct {
+	name    string
+	prepare func(t *testing.T, path string)
+}{
+	{
+		name: "dead socket file",
+		prepare: func(t *testing.T, path string) {
+			writeStaleUnixSocket(t, path)
+		},
+	},
+	{
+		name: "non-socket file",
+		prepare: func(t *testing.T, path string) {
+			if err := os.WriteFile(path, []byte("not a socket"), 0o600); err != nil {
+				t.Fatalf("write non-socket file: %v", err)
+			}
+		},
+	},
 }
 
 type adminResult struct {
@@ -621,26 +699,7 @@ func TestAdminUnixSocketModeAfterBindAndShutdownRemovesBothSockets(t *testing.T)
 }
 
 func TestAdminUnixSocketRecoversStalePath(t *testing.T) {
-	tests := []struct {
-		name    string
-		prepare func(t *testing.T, path string)
-	}{
-		{
-			name: "dead socket file",
-			prepare: func(t *testing.T, path string) {
-				writeStaleUnixSocket(t, path)
-			},
-		},
-		{
-			name: "non-socket file",
-			prepare: func(t *testing.T, path string) {
-				if err := os.WriteFile(path, []byte("not a socket"), 0o600); err != nil {
-					t.Fatalf("write non-socket file: %v", err)
-				}
-			},
-		},
-	}
-	for _, tt := range tests {
+	for _, tt := range staleUnixPathCases {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
 			authSocket := filepath.Join(dir, "auth.sock")
@@ -700,21 +759,7 @@ func TestAdminUnixSocketRefusesLiveListener(t *testing.T) {
 		t.Fatalf("stat live admin socket: %v", err)
 	}
 
-	cfgPath := writeConfig(t, fmt.Sprintf(`
-server:
-  listen: "unix:%s"
-log:
-  level: info
-  output: %q
-admin:
-  listen: "unix:%s"
-sources:
-  - name: static-block
-    type: inline
-    entries:
-      - cidr: "203.0.113.0/24"
-        reason: "static-cidr-block"
-`, authSocket, logPath, adminSocket))
+	cfgPath := writeConfig(t, unixAdminInfoLogConfig(authSocket, adminSocket, logPath, ""))
 	app := startRunUnixServer(t, cfgPath, authSocket, nil)
 
 	authClient := unixHTTPClient(authSocket)
@@ -745,25 +790,12 @@ sources:
 		t.Fatalf("live admin socket was removed by failed admin startup: %v", err)
 	}
 
-	logData, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatalf("read log file: %v", err)
-	}
-	logs := string(logData)
-	for _, want := range []string{`"level":"error"`, `"message":"admin listen failed"`, adminSocket, "live"} {
-		if !strings.Contains(logs, want) {
-			t.Fatalf("log missing %q: %q", want, logs)
-		}
-	}
-	events := parseLogEvents(t, logs)
-	starts := findLogEvents(events, "starting nauthd")
-	if len(starts) != 1 {
-		t.Fatalf("starting nauthd events = %d, want 1; logs=%s", len(starts), logs)
-	}
-	if got := starts[0]["admin.listen"]; got != "unix:"+adminSocket {
+	start, logs := requireSingleStartupLogEvent(t, logPath)
+	requireLogSubstrings(t, logs, `"level":"error"`, `"message":"admin listen failed"`, adminSocket, "live")
+	if got := start["admin.listen"]; got != "unix:"+adminSocket {
 		t.Fatalf("startup summary admin.listen = %v, want configured %q; logs=%s", got, "unix:"+adminSocket, logs)
 	}
-	if got := starts[0]["admin.socket_mode"]; got != "0660" {
+	if got := start["admin.socket_mode"]; got != "0660" {
 		t.Fatalf("startup summary admin.socket_mode = %v, want 0660; logs=%s", got, logs)
 	}
 }
@@ -774,21 +806,7 @@ func TestAdminUnixSocketBindFailureKeepsAuthServing(t *testing.T) {
 	missingDir := filepath.Join(dir, "missing")
 	adminSocket := filepath.Join(missingDir, "admin.sock")
 	logPath := filepath.Join(dir, "nauthd.log")
-	cfgPath := writeConfig(t, fmt.Sprintf(`
-server:
-  listen: "unix:%s"
-log:
-  level: info
-  output: %q
-admin:
-  listen: "unix:%s"
-sources:
-  - name: static-block
-    type: inline
-    entries:
-      - cidr: "203.0.113.0/24"
-        reason: "static-cidr-block"
-`, authSocket, logPath, adminSocket))
+	cfgPath := writeConfig(t, unixAdminInfoLogConfig(authSocket, adminSocket, logPath, ""))
 	app := startRunUnixServer(t, cfgPath, authSocket, nil)
 
 	authClient := unixHTTPClient(authSocket)
@@ -806,25 +824,12 @@ sources:
 		t.Fatalf("missing socket parent directory was created: err=%v", err)
 	}
 
-	logData, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatalf("read log file: %v", err)
-	}
-	logs := string(logData)
-	for _, want := range []string{`"level":"error"`, `"message":"admin listen failed"`, adminSocket} {
-		if !strings.Contains(logs, want) {
-			t.Fatalf("log missing %q: %q", want, logs)
-		}
-	}
-	events := parseLogEvents(t, logs)
-	starts := findLogEvents(events, "starting nauthd")
-	if len(starts) != 1 {
-		t.Fatalf("starting nauthd events = %d, want 1; logs=%s", len(starts), logs)
-	}
-	if got := starts[0]["admin.listen"]; got != "unix:"+adminSocket {
+	start, logs := requireSingleStartupLogEvent(t, logPath)
+	requireLogSubstrings(t, logs, `"level":"error"`, `"message":"admin listen failed"`, adminSocket)
+	if got := start["admin.listen"]; got != "unix:"+adminSocket {
 		t.Fatalf("startup summary admin.listen = %v, want configured %q; logs=%s", got, "unix:"+adminSocket, logs)
 	}
-	if got := starts[0]["admin.socket_mode"]; got != "0660" {
+	if got := start["admin.socket_mode"]; got != "0660" {
 		t.Fatalf("startup summary admin.socket_mode = %v, want 0660; logs=%s", got, logs)
 	}
 }
@@ -844,43 +849,21 @@ func TestAdminUnixSocketStartupLogShowsPathAndMode(t *testing.T) {
 			authSocket := filepath.Join(dir, "auth.sock")
 			adminSocket := filepath.Join(dir, "admin.sock")
 			logPath := filepath.Join(dir, "nauthd.log")
-			cfgPath := writeConfig(t, fmt.Sprintf(`
-server:
-  listen: "unix:%s"
-log:
-  level: info
-  output: %q
-admin:
-  listen: "unix:%s"
-%ssources:
-  - name: static-block
-    type: inline
-    entries:
-      - cidr: "203.0.113.0/24"
-        reason: "static-cidr-block"
-`, authSocket, logPath, adminSocket, tt.adminExtra))
+			cfgPath := writeConfig(t, unixAdminInfoLogConfig(authSocket, adminSocket, logPath, tt.adminExtra))
 			app := startRunUnixServer(t, cfgPath, authSocket, nil)
 			app.stop(t)
 
-			logData, err := os.ReadFile(logPath)
-			if err != nil {
-				t.Fatalf("read log file: %v", err)
-			}
-			events := parseLogEvents(t, string(logData))
-			starts := findLogEvents(events, "starting nauthd")
-			if len(starts) != 1 {
-				t.Fatalf("starting nauthd events = %d, want 1; logs=%s", len(starts), string(logData))
-			}
-			if got := starts[0]["admin.listen"]; got != adminSocket {
+			start, _ := requireSingleStartupLogEvent(t, logPath)
+			if got := start["admin.listen"]; got != adminSocket {
 				t.Fatalf("startup admin.listen = %v, want %q", got, adminSocket)
 			}
-			if got := starts[0]["admin.socket_mode"]; got != tt.wantMode {
+			if got := start["admin.socket_mode"]; got != tt.wantMode {
 				t.Fatalf("startup admin.socket_mode = %v, want %s", got, tt.wantMode)
 			}
-			if got := starts[0]["listen"]; got != authSocket {
+			if got := start["listen"]; got != authSocket {
 				t.Fatalf("startup listen = %v, want %q", got, authSocket)
 			}
-			if got := starts[0]["socket_mode"]; got != "0660" {
+			if got := start["socket_mode"]; got != "0660" {
 				t.Fatalf("startup socket_mode = %v, want 0660", got)
 			}
 		})
@@ -922,26 +905,7 @@ func TestUnixSocketModeAfterBind(t *testing.T) {
 }
 
 func TestUnixSocketRecoversStalePath(t *testing.T) {
-	tests := []struct {
-		name    string
-		prepare func(t *testing.T, path string)
-	}{
-		{
-			name: "dead socket file",
-			prepare: func(t *testing.T, path string) {
-				writeStaleUnixSocket(t, path)
-			},
-		},
-		{
-			name: "non-socket file",
-			prepare: func(t *testing.T, path string) {
-				if err := os.WriteFile(path, []byte("not a socket"), 0o600); err != nil {
-					t.Fatalf("write non-socket file: %v", err)
-				}
-			},
-		},
-	}
-	for _, tt := range tests {
+	for _, tt := range staleUnixPathCases {
 		t.Run(tt.name, func(t *testing.T) {
 			socketPath := filepath.Join(t.TempDir(), "nauthd.sock")
 			tt.prepare(t, socketPath)
@@ -1070,35 +1034,15 @@ func TestUnixSocketStartupLogShowsPathAndMode(t *testing.T) {
 	dir := t.TempDir()
 	socketPath := filepath.Join(dir, "nauthd.sock")
 	logPath := filepath.Join(dir, "nauthd.log")
-	cfgPath := writeConfig(t, fmt.Sprintf(`
-server:
-  listen: "unix:%s"
-log:
-  level: info
-  output: %q
-sources:
-  - name: static-block
-    type: inline
-    entries:
-      - cidr: "203.0.113.0/24"
-        reason: "static-cidr-block"
-`, socketPath, logPath))
+	cfgPath := writeConfig(t, unixInlineInfoLogConfig(socketPath, logPath))
 	app := startRunUnixServer(t, cfgPath, socketPath, nil)
 	app.stop(t)
 
-	logData, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatalf("read log file: %v", err)
-	}
-	events := parseLogEvents(t, string(logData))
-	starts := findLogEvents(events, "starting nauthd")
-	if len(starts) != 1 {
-		t.Fatalf("starting nauthd events = %d, want 1; logs=%s", len(starts), string(logData))
-	}
-	if got := starts[0]["listen"]; got != socketPath {
+	start, _ := requireSingleStartupLogEvent(t, logPath)
+	if got := start["listen"]; got != socketPath {
 		t.Fatalf("startup listen = %v, want socket path %q", got, socketPath)
 	}
-	if got := starts[0]["socket_mode"]; got != "0660" {
+	if got := start["socket_mode"]; got != "0660" {
 		t.Fatalf("startup socket_mode = %v, want 0660", got)
 	}
 }
@@ -1347,22 +1291,9 @@ sources:
 	}
 	app.stop(t)
 
-	logData, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatalf("read log file: %v", err)
-	}
-	logs := string(logData)
-	for _, want := range []string{`"level":"error"`, `"message":"admin listen failed"`, adminAddr} {
-		if !strings.Contains(logs, want) {
-			t.Fatalf("log missing %q: %q", want, logs)
-		}
-	}
-	events := parseLogEvents(t, logs)
-	starts := findLogEvents(events, "starting nauthd")
-	if len(starts) != 1 {
-		t.Fatalf("starting nauthd events = %d, want 1; logs=%s", len(starts), logs)
-	}
-	if got := starts[0]["admin.listen"]; got != adminAddr {
+	start, logs := requireSingleStartupLogEvent(t, logPath)
+	requireLogSubstrings(t, logs, `"level":"error"`, `"message":"admin listen failed"`, adminAddr)
+	if got := start["admin.listen"]; got != adminAddr {
 		t.Fatalf("startup summary admin.listen = %v, want configured %q; logs=%s", got, adminAddr, logs)
 	}
 }

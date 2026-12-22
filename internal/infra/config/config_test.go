@@ -266,6 +266,19 @@ func TestDecodeUnixListenPathLengthBoundary(t *testing.T) {
 	})
 }
 
+func TestEffectiveSocketModeRejectsInvalidMode(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{SocketMode: "bad"},
+		Admin:  AdminConfig{SocketMode: "bad"},
+	}
+	if _, err := cfg.EffectiveServerSocketMode(); err == nil || !strings.Contains(err.Error(), "server.socket_mode") {
+		t.Fatalf("EffectiveServerSocketMode() error = %v, want server.socket_mode error", err)
+	}
+	if _, err := cfg.EffectiveAdminSocketMode(); err == nil || !strings.Contains(err.Error(), "admin.socket_mode") {
+		t.Fatalf("EffectiveAdminSocketMode() error = %v, want admin.socket_mode error", err)
+	}
+}
+
 func TestDecodeServerSocketMode(t *testing.T) {
 	unixBase := strings.Replace(
 		minimalValidConfig,
@@ -295,7 +308,11 @@ func TestDecodeServerSocketMode(t *testing.T) {
 	for _, tt := range valid {
 		t.Run("accept "+tt.name, func(t *testing.T) {
 			cfg := mustDecode(t, tt.yaml)
-			if got := uint32(cfg.EffectiveServerSocketMode()); got != tt.want {
+			got, err := cfg.EffectiveServerSocketMode()
+			if err != nil {
+				t.Fatalf("EffectiveServerSocketMode() error = %v", err)
+			}
+			if uint32(got) != tt.want {
 				t.Fatalf("EffectiveServerSocketMode() = %04o, want %04o", got, tt.want)
 			}
 		})
@@ -374,7 +391,11 @@ func TestDecodeAdminSocketMode(t *testing.T) {
 	for _, tt := range valid {
 		t.Run("accept "+tt.name, func(t *testing.T) {
 			cfg := mustDecode(t, tt.yaml)
-			if got := uint32(cfg.EffectiveAdminSocketMode()); got != tt.want {
+			got, err := cfg.EffectiveAdminSocketMode()
+			if err != nil {
+				t.Fatalf("EffectiveAdminSocketMode() error = %v", err)
+			}
+			if uint32(got) != tt.want {
 				t.Fatalf("EffectiveAdminSocketMode() = %04o, want %04o", got, tt.want)
 			}
 		})
