@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # End-to-end check of the example nginx configuration against the installed
-# nginx and a local nauthd instance. Runs entirely as a non-root user using a
-# temporary nginx prefix, temporary logs/configs, and ports 18080/18081/18082
-# (override with NAUTHD_E2E_*_PORT environment variables).
+# nginx and a local nauthd instance, run twice: once over TCP and once over a
+# Unix socket in the temporary directory. Runs entirely as a non-root user
+# using a temporary nginx prefix, temporary logs/configs, and ports
+# 18080/18081/18082 (override with NAUTHD_E2E_*_PORT environment variables).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -16,10 +17,25 @@ export TMP
 export NGINX_HTTP_PORT NAUTHD_PORT BACKEND_PORT
 
 pids=()
-cleanup() {
-    if [ -f "$TMP/prefix/nginx.pid" ]; then
+stop_nginx() {
+    local pidfile="$TMP/prefix/nginx.pid"
+    if [ -f "$pidfile" ]; then
+        local pid
+        pid="$(cat "$pidfile" 2>/dev/null || true)"
         "$NGINX" -p "$TMP/prefix" -c "$TMP/prefix/nginx.conf" -s quit >/dev/null 2>&1 || true
+        if [ -n "$pid" ]; then
+            for _ in $(seq 1 100); do
+                if ! kill -0 "$pid" 2>/dev/null; then
+                    return 0
+                fi
+                sleep 0.05
+            done
+            kill "$pid" >/dev/null 2>&1 || true
+        fi
     fi
+}
+cleanup() {
+    stop_nginx
     for pid in "${pids[@]:-}"; do
         if [ -n "${pid:-}" ]; then
             kill "$pid" >/dev/null 2>&1 || true
@@ -64,6 +80,28 @@ sources:
         reason: "ua-block"
 EOF
 
+cat > "$TMP/nauthd/config-unix.yaml" <<EOF
+server:
+  listen: "unix:${TMP}/nauthd/nauthd.sock"
+  socket_mode: "0660"
+  max_reject_reason_bytes: 2048
+log:
+  level: error
+  output: stderr
+refresh:
+  interval: 1h
+  http:
+    retries: 0
+sources:
+  - name: e2e-inline
+    type: inline
+    entries:
+      - cidr: "127.0.0.2/32"
+        reason: "cidr-block"
+      - user_agent: "BadBot/1.0"
+        reason: "ua-block"
+EOF
+
 # Build a temporary copy of the shipped example with unprivileged ports for
 # the runtime check.
 sed \
@@ -81,9 +119,11 @@ handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=root
 httpd = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
 httpd.serve_forever()
 PY
-pids+=("$!")
+backend_pid=$!
+pids+=("$backend_pid")
 "$TMP/nauthd-bin" --config "$TMP/nauthd/config.yaml" >"$TMP/nauthd.log" 2>&1 &
-pids+=("$!")
+tcp_nauthd_pid=$!
+pids+=("$tcp_nauthd_pid")
 
 wait_port() {
     local port="$1"
@@ -103,6 +143,26 @@ PY
         sleep 0.05
     done
     echo "timed out waiting for port $port" >&2
+    return 1
+}
+wait_socket() {
+    local path="$1"
+    for _ in $(seq 1 100); do
+        if python3 - "$path" <<'PY'
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(0.1)
+try:
+    s.connect(sys.argv[1])
+except OSError:
+    sys.exit(1)
+finally:
+    s.close()
+PY
+        then return 0; fi
+        sleep 0.05
+    done
+    echo "timed out waiting for unix socket $path" >&2
     return 1
 }
 wait_port "$BACKEND_PORT"
@@ -141,9 +201,8 @@ if ! grep -q '^127.0.0.2 "GET / HTTP/1.1" 403 reason="cidr-block"' "$TMP/prefix/
 fi
 
 # Stop nauthd; nginx must fail open to the backend even for a denied UA.
-kill "${pids[1]}" 2>/dev/null || true
-wait "${pids[1]}" 2>/dev/null || true
-pids[1]=""
+kill "$tcp_nauthd_pid" 2>/dev/null || true
+wait "$tcp_nauthd_pid" 2>/dev/null || true
 sleep 0.2
 failopen_out="$(curl -sS -o "$TMP/failopen.body" -w '%{http_code}' "http://127.0.0.1:${NGINX_HTTP_PORT}/" -A 'BadBot/1.0')"
 if [ "$failopen_out" != "200" ] || ! grep -q 'backend-ok' "$TMP/failopen.body"; then
@@ -151,4 +210,73 @@ if [ "$failopen_out" != "200" ] || ! grep -q 'backend-ok' "$TMP/failopen.body"; 
     exit 1
 fi
 
-echo "PASS: allow=200, deny-ua=403 reason=ua-block, deny-cidr=403 reason=cidr-block, fail-open=200"
+echo "PASS (tcp): allow=200, deny-ua=403 reason=ua-block, deny-cidr=403 reason=cidr-block, fail-open=200"
+
+# Second pass: same checks with nauthd on a Unix socket in the temporary
+# directory and the nginx upstream rewritten to the server unix:... form.
+stop_nginx
+rm -f "$TMP/prefix/access.log" "$TMP/prefix/error.log"
+sed \
+    -e "s/listen 18080;/listen ${NGINX_HTTP_PORT};/" \
+    -e "s|server 127.0.0.1:8080;|server unix:${TMP}/nauthd/nauthd.sock;|" \
+    -e "s/server 127.0.0.1:8081;/server 127.0.0.1:${BACKEND_PORT};/" \
+    "$ROOT/deploy/nginx.conf.example" > "$TMP/prefix/nginx.conf"
+
+"$TMP/nauthd-bin" --config "$TMP/nauthd/config-unix.yaml" >"$TMP/nauthd-unix.log" 2>&1 &
+unix_nauthd_pid=$!
+pids+=("$unix_nauthd_pid")
+wait_socket "$TMP/nauthd/nauthd.sock"
+
+"$NGINX" -t -p "$TMP/prefix" -c "$TMP/prefix/nginx.conf" -e "$TMP/prefix/error.log" >/dev/null
+"$NGINX" -p "$TMP/prefix" -c "$TMP/prefix/nginx.conf" -e "$TMP/prefix/error.log"
+wait_port "$NGINX_HTTP_PORT"
+
+allow_out="$(curl -sS -o "$TMP/allow-unix.body" -w '%{http_code}' "http://127.0.0.1:${NGINX_HTTP_PORT}/" -A 'curl-test')"
+if [ "$allow_out" != "200" ] || ! grep -q 'backend-ok' "$TMP/allow-unix.body"; then
+    echo "FAIL (unix): allow expected 200 + backend body, got $allow_out" >&2
+    exit 1
+fi
+
+deny_out="$(curl -sS -o "$TMP/deny-unix.body" -w '%{http_code}' "http://127.0.0.1:${NGINX_HTTP_PORT}/" -A 'BadBot/1.0')"
+if [ "$deny_out" != "403" ]; then
+    echo "FAIL (unix): deny expected 403, got $deny_out" >&2
+    exit 1
+fi
+if ! grep -q 'GET / HTTP/1.1" 403 reason="ua-block"' "$TMP/prefix/access.log"; then
+    echo "FAIL (unix): access log missing logged reject reason ua-block" >&2
+    cat "$TMP/prefix/access.log" >&2
+    exit 1
+fi
+
+cidr_out="$(curl -sS -o "$TMP/cidr-unix.body" -w '%{http_code}' "http://127.0.0.1:${NGINX_HTTP_PORT}/" --interface 127.0.0.2 -A 'curl-test')"
+if [ "$cidr_out" != "403" ]; then
+    echo "FAIL (unix): CIDR deny expected 403, got $cidr_out" >&2
+    exit 1
+fi
+if ! grep -q '^127.0.0.2 "GET / HTTP/1.1" 403 reason="cidr-block"' "$TMP/prefix/access.log"; then
+    echo "FAIL (unix): access log missing logged reject reason cidr-block" >&2
+    cat "$TMP/prefix/access.log" >&2
+    exit 1
+fi
+
+# Stop nauthd; nginx must fail open over the socket even for a denied UA.
+kill "$unix_nauthd_pid" 2>/dev/null || true
+wait "$unix_nauthd_pid" 2>/dev/null || true
+sleep 0.2
+failopen_out="$(curl -sS -o "$TMP/failopen-unix.body" -w '%{http_code}' "http://127.0.0.1:${NGINX_HTTP_PORT}/" -A 'BadBot/1.0')"
+if [ "$failopen_out" != "200" ] || ! grep -q 'backend-ok' "$TMP/failopen-unix.body"; then
+    echo "FAIL (unix): fail-open expected 200 + backend body, got $failopen_out" >&2
+    exit 1
+fi
+if ! grep -Fq "connect() to unix:${TMP}/nauthd/nauthd.sock failed" "$TMP/prefix/error.log"; then
+    echo "FAIL (unix): nginx error log missing unix socket connect failure" >&2
+    cat "$TMP/prefix/error.log" >&2
+    exit 1
+fi
+if ! grep -Fq 'subrequest: "/_nauthd_auth"' "$TMP/prefix/error.log"; then
+    echo "FAIL (unix): nginx error log missing auth subrequest context" >&2
+    cat "$TMP/prefix/error.log" >&2
+    exit 1
+fi
+
+echo "PASS (unix): allow=200, deny-ua=403 reason=ua-block, deny-cidr=403 reason=cidr-block, fail-open=200"

@@ -63,6 +63,27 @@ The nginx debug log also confirms the upstream auth request uses HTTP/2:
 `finalize proxy http2 request` appears for each auth subrequest with
 `proxy_http_version 2;`.
 
+### Unix socket runtime findings
+
+Verified on nginx/1.30.8 with the `nauthd` upstream rewritten to
+`server unix:<tempdir>/nauthd/nauthd.sock;` and the rest of the example
+unchanged. The full suite behaved identically to the TCP pass: allow returned
+`200` with the backend body, User-Agent and CIDR denies returned `403` with
+`reason="ua-block"` and `reason="cidr-block"` in the access log.
+
+The h2c auth subrequest worked unchanged over the Unix socket: the nginx debug
+log recorded `finalize proxy http2 request` for each auth subrequest with
+`proxy_http_version 2;`, as it does over TCP.
+
+Fail-open over the socket also behaved as intended. After stopping nauthd
+(which removed the socket file), the nginx error log recorded
+`connect() to unix:<tempdir>/nauthd/nauthd.sock failed (2: No such file or directory)`
+while connecting to upstream for `subrequest: "/_nauthd_auth"`
+(`upstream: "http://unix:<tempdir>/nauthd/nauthd.sock:"`). The failure became a
+502 intercepted by `error_page` to `@nauthd_allow`, so a request with the denied
+User-Agent `BadBot/1.0` returned `200` with the backend body and the access log
+recorded `200 reason=""`.
+
 ## Runtime verification
 
 Verified as a non-root user with nginx/1.30.8 using a temporary nginx prefix,
@@ -105,7 +126,9 @@ Run the automated end-to-end script (skips if nginx is not installed):
 It builds nauthd, starts a temporary backend and nauthd with inline Rules, copies
 the example nginx config with unprivileged ports, validates the shipped example
 with `nginx -t`, and asserts allow, deny + logged Reject reason, and fail-open
-after stopping nauthd. Ports can be overridden with `NAUTHD_E2E_HTTP_PORT`,
+after stopping nauthd. It then repeats the suite with nauthd listening on a Unix
+socket in the temporary directory and the nginx upstream rewritten to
+`server unix:...;`. Ports can be overridden with `NAUTHD_E2E_HTTP_PORT`,
 `NAUTHD_E2E_NAUTHD_PORT`, and `NAUTHD_E2E_BACKEND_PORT`.
 
 The example nauthd config is also checked by `go test ./...`
