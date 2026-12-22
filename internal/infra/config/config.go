@@ -28,7 +28,8 @@ type Config struct {
 }
 
 type AdminConfig struct {
-	Listen string `yaml:"listen"`
+	Listen     string `yaml:"listen"`
+	SocketMode string `yaml:"socket_mode"`
 }
 
 type ServerConfig struct {
@@ -150,6 +151,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("admin.listen %q: %w", c.Admin.Listen, err)
 		}
 	}
+	if err := validateSocketModeSetting("admin", c.Admin.Listen, c.Admin.SocketMode); err != nil {
+		return err
+	}
 	if c.Server.MaxRejectReasonBytes < acl.MaxReasonBytes {
 		return fmt.Errorf(
 			"server.max_reject_reason_bytes must be at least %d (maximum Reason size)",
@@ -205,6 +209,12 @@ func (c *Config) Validate() error {
 // default 0660 when socket_mode is unset.
 func (c *Config) EffectiveServerSocketMode() os.FileMode {
 	return effectiveSocketMode(c.Server.SocketMode)
+}
+
+// EffectiveAdminSocketMode returns the configured admin Unix socket mode or
+// the default 0660 when socket_mode is unset.
+func (c *Config) EffectiveAdminSocketMode() os.FileMode {
+	return effectiveSocketMode(c.Admin.SocketMode)
 }
 
 func effectiveSocketMode(raw string) os.FileMode {

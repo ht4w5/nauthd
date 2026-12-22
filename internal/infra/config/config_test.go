@@ -350,6 +350,90 @@ func TestDecodeServerSocketMode(t *testing.T) {
 	}
 }
 
+func TestDecodeAdminSocketMode(t *testing.T) {
+	unixBase := minimalValidConfig + "admin:\n  listen: \"unix:/run/nauthd/admin.sock\"\n"
+	withMode := func(raw string) string {
+		return unixBase + "  socket_mode: " + raw + "\n"
+	}
+
+	valid := []struct {
+		name string
+		yaml string
+		want uint32
+	}{
+		{name: "unset defaults to 0660", yaml: unixBase, want: 0o660},
+		{name: "quoted 0660", yaml: withMode(`"0660"`), want: 0o660},
+		{name: "unquoted 0660", yaml: withMode(`0660`), want: 0o660},
+		{name: "three digit 660", yaml: withMode(`"660"`), want: 0o660},
+		{name: "three digit 600", yaml: withMode(`"600"`), want: 0o600},
+		{name: "0666", yaml: withMode(`"0666"`), want: 0o666},
+		{name: "0777", yaml: withMode(`"0777"`), want: 0o777},
+		{name: "777", yaml: withMode(`"777"`), want: 0o777},
+		{name: "0000", yaml: withMode(`"0000"`), want: 0},
+	}
+	for _, tt := range valid {
+		t.Run("accept "+tt.name, func(t *testing.T) {
+			cfg := mustDecode(t, tt.yaml)
+			if got := uint32(cfg.EffectiveAdminSocketMode()); got != tt.want {
+				t.Fatalf("EffectiveAdminSocketMode() = %04o, want %04o", got, tt.want)
+			}
+		})
+	}
+
+	invalid := []string{
+		`"0668"`,
+		`"0888"`,
+		`"0780"`,
+		`"66"`,
+		`"00660"`,
+		`"1000"`,
+		`"0778"`,
+		`"0o660"`,
+		`"-0660"`,
+		`"0660x"`,
+		`"0777 "`,
+		`"7777"`,
+		`"999"`,
+	}
+	for _, raw := range invalid {
+		t.Run("reject "+raw, func(t *testing.T) {
+			_, err := decode(t, withMode(raw))
+			if err == nil {
+				t.Fatalf("Decode() accepted invalid admin socket_mode %s", raw)
+			}
+			if !strings.Contains(err.Error(), "admin.socket_mode") {
+				t.Fatalf("error = %q, want it to name admin.socket_mode", err)
+			}
+		})
+	}
+
+	for _, listen := range []string{"127.0.0.1:9090", "localhost:9090"} {
+		t.Run("reject socket_mode with TCP listen "+listen, func(t *testing.T) {
+			yaml := minimalValidConfig + fmt.Sprintf("admin:\n  listen: %q\n  socket_mode: \"0660\"\n", listen)
+			_, err := decode(t, yaml)
+			if err == nil {
+				t.Fatal("expected validation error for admin socket_mode with TCP listen")
+			}
+			for _, want := range []string{"admin.socket_mode", "admin.listen"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error = %q, want it to mention %q", err, want)
+				}
+			}
+		})
+	}
+
+	t.Run("reject socket_mode with disabled admin", func(t *testing.T) {
+		yaml := minimalValidConfig + "admin:\n  socket_mode: \"0660\"\n"
+		_, err := decode(t, yaml)
+		if err == nil {
+			t.Fatal("expected validation error for admin socket_mode while admin disabled")
+		}
+		if !strings.Contains(err.Error(), "admin.socket_mode") {
+			t.Fatalf("error = %q, want it to name admin.socket_mode", err)
+		}
+	})
+}
+
 func TestDecodeExampleConfig(t *testing.T) {
 	cfg, err := Load("../../../config.example.yaml")
 	if err != nil {

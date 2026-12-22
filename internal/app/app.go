@@ -77,8 +77,9 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) int {
 	var adminCtx context.Context
 	var adminCancel context.CancelFunc
 	var adminDone chan struct{}
+	adminSocketMode := cfg.EffectiveAdminSocketMode()
 	if strings.TrimSpace(cfg.Admin.Listen) != "" {
-		adminLn, err = net.Listen("tcp", cfg.Admin.Listen)
+		adminLn, err = listen.New(cfg.Admin.Listen, adminSocketMode)
 		if err != nil {
 			logger.Error().Err(err).Str("listen", cfg.Admin.Listen).Msg("admin listen failed")
 		} else {
@@ -104,6 +105,9 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) int {
 		startup = startup.Str("admin.listen", adminLn.Addr().String())
 	} else if strings.TrimSpace(cfg.Admin.Listen) != "" {
 		startup = startup.Str("admin.listen", cfg.Admin.Listen)
+	}
+	if strings.HasPrefix(cfg.Admin.Listen, "unix:") {
+		startup = startup.Str("admin.socket_mode", fmt.Sprintf("%04o", adminSocketMode))
 	}
 	startup.Msg("starting nauthd")
 	srv := newServer(handler)

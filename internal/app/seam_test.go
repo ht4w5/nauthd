@@ -204,6 +204,24 @@ sources:
 `, socketPath, serverExtra)
 }
 
+func unixAdminConfig(authSocketPath, adminSocketPath, adminExtra string) string {
+	return fmt.Sprintf(`
+server:
+  listen: "unix:%s"
+log:
+  level: error
+  output: stderr
+admin:
+  listen: "unix:%s"
+%ssources:
+  - name: static-block
+    type: inline
+    entries:
+      - cidr: "203.0.113.0/24"
+        reason: "static-cidr-block"
+`, authSocketPath, adminSocketPath, adminExtra)
+}
+
 func unixHTTPClient(socketPath string) *stdhttp.Client {
 	tr := &stdhttp.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -278,11 +296,16 @@ type adminResult struct {
 
 func requestAdmin(t *testing.T, method, url string) adminResult {
 	t.Helper()
+	return requestAdminWithClient(t, stdhttp.DefaultClient, method, url)
+}
+
+func requestAdminWithClient(t *testing.T, client *stdhttp.Client, method, url string) adminResult {
+	t.Helper()
 	req, err := stdhttp.NewRequest(method, url, nil)
 	if err != nil {
 		t.Fatalf("new request: %v", err)
 	}
-	resp, err := stdhttp.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("do request: %v", err)
 	}
@@ -479,6 +502,388 @@ func TestAuthEndpointDecisionsOverUnixSocket(t *testing.T) {
 	app.stop(t)
 	if _, err := os.Stat(socketPath); !os.IsNotExist(err) {
 		t.Fatalf("socket still exists after graceful shutdown: err=%v", err)
+	}
+}
+
+func TestAdminEndpointsOverUnixSocket(t *testing.T) {
+	dir := t.TempDir()
+	authSocket := filepath.Join(dir, "auth.sock")
+	adminSocket := filepath.Join(dir, "admin.sock")
+	cfgPath := writeConfig(t, unixAdminConfig(authSocket, adminSocket, ""))
+	app := startRunUnixServer(t, cfgPath, authSocket, nil)
+	client := unixHTTPClient(adminSocket)
+	t.Cleanup(client.CloseIdleConnections)
+
+	metricsRes := requestAdminWithClient(t, client, "GET", "http://nauthd/metrics")
+	if metricsRes.status != 200 {
+		t.Fatalf("GET /metrics status = %d, want 200; body=%q", metricsRes.status, metricsRes.body)
+	}
+	if !strings.HasPrefix(metricsRes.contentType, "text/plain") {
+		t.Fatalf("GET /metrics Content-Type = %q, want text/plain Prometheus exposition", metricsRes.contentType)
+	}
+	for _, want := range []string{"\ngo_goroutines ", "\nprocess_resident_memory_bytes "} {
+		if !strings.Contains(metricsRes.body, want) {
+			t.Fatalf("GET /metrics body missing %q:\n%s", want, metricsRes.body)
+		}
+	}
+
+	rulesetRes := requestAdminWithClient(t, client, "GET", "http://nauthd/ruleset")
+	if rulesetRes.status != 200 {
+		t.Fatalf("GET /ruleset status = %d, want 200; body=%q", rulesetRes.status, rulesetRes.body)
+	}
+	if rulesetRes.contentType != "application/json" {
+		t.Fatalf("GET /ruleset Content-Type = %q, want application/json", rulesetRes.contentType)
+	}
+	dump := decodeDump(t, rulesetRes)
+	if len(dump.Rules) != 1 || dump.Rules[0].Kind != "cidr" || dump.Rules[0].Target != "203.0.113.0/24" ||
+		len(dump.Rules[0].Reasons) != 1 || dump.Rules[0].Reasons[0] != "static-cidr-block" {
+		t.Fatalf("GET /ruleset rules = %#v, want one static-cidr-block rule", dump.Rules)
+	}
+	if dump.MaxRejectReasonBytes != 2048 {
+		t.Fatalf("GET /ruleset max_reject_reason_bytes = %d, want 2048", dump.MaxRejectReasonBytes)
+	}
+
+	for _, method := range []string{"POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"} {
+		for _, path := range []string{"/metrics", "/ruleset"} {
+			t.Run("method "+method+" "+path, func(t *testing.T) {
+				res := requestAdminWithClient(t, client, method, "http://nauthd"+path)
+				if res.status != 405 {
+					t.Fatalf("%s %s status = %d, want 405; body=%q", method, path, res.status, res.body)
+				}
+				if res.allow != "GET" {
+					t.Fatalf("%s %s Allow = %q, want GET", method, path, res.allow)
+				}
+			})
+		}
+	}
+	for _, path := range []string{"/", "/unknown", "/metrics/extra", "/metrics/", "/ruleset/", "/ruleset/extra"} {
+		t.Run("path "+path, func(t *testing.T) {
+			res := requestAdminWithClient(t, client, "GET", "http://nauthd"+path)
+			if res.status != 404 {
+				t.Fatalf("GET %s status = %d, want 404; body=%q", path, res.status, res.body)
+			}
+		})
+	}
+
+	app.stop(t)
+}
+
+func TestAdminUnixSocketModeAfterBindAndShutdownRemovesBothSockets(t *testing.T) {
+	tests := []struct {
+		name       string
+		adminExtra string
+		wantPerm   os.FileMode
+	}{
+		{name: "default 0660", adminExtra: "", wantPerm: 0o660},
+		{name: "configured 0600", adminExtra: "  socket_mode: \"0600\"\n", wantPerm: 0o600},
+		{name: "configured 0666", adminExtra: "  socket_mode: \"0666\"\n", wantPerm: 0o666},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			authSocket := filepath.Join(dir, "auth.sock")
+			adminSocket := filepath.Join(dir, "admin.sock")
+			cfgPath := writeConfig(t, unixAdminConfig(authSocket, adminSocket, tt.adminExtra))
+			app := startRunUnixServer(t, cfgPath, authSocket, nil)
+
+			for _, socketPath := range []string{authSocket, adminSocket} {
+				fi, err := os.Lstat(socketPath)
+				if err != nil {
+					t.Fatalf("stat %s: %v", socketPath, err)
+				}
+				if fi.Mode()&os.ModeSocket == 0 {
+					t.Fatalf("%s mode type = %v, want Unix socket", socketPath, fi.Mode())
+				}
+			}
+			adminFi, err := os.Lstat(adminSocket)
+			if err != nil {
+				t.Fatalf("stat admin socket: %v", err)
+			}
+			if got := adminFi.Mode().Perm(); got != tt.wantPerm {
+				t.Fatalf("admin socket permissions = %04o, want %04o", got, tt.wantPerm)
+			}
+
+			client := unixHTTPClient(adminSocket)
+			res := requestAdminWithClient(t, client, "GET", "http://nauthd/metrics")
+			client.CloseIdleConnections()
+			if res.status != 200 {
+				t.Fatalf("GET /metrics over admin socket status = %d, want 200", res.status)
+			}
+
+			app.stop(t)
+			for _, socketPath := range []string{authSocket, adminSocket} {
+				if _, err := os.Stat(socketPath); !os.IsNotExist(err) {
+					t.Fatalf("socket %s still exists after graceful shutdown: err=%v", socketPath, err)
+				}
+			}
+		})
+	}
+}
+
+func TestAdminUnixSocketRecoversStalePath(t *testing.T) {
+	tests := []struct {
+		name    string
+		prepare func(t *testing.T, path string)
+	}{
+		{
+			name: "dead socket file",
+			prepare: func(t *testing.T, path string) {
+				writeStaleUnixSocket(t, path)
+			},
+		},
+		{
+			name: "non-socket file",
+			prepare: func(t *testing.T, path string) {
+				if err := os.WriteFile(path, []byte("not a socket"), 0o600); err != nil {
+					t.Fatalf("write non-socket file: %v", err)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			authSocket := filepath.Join(dir, "auth.sock")
+			adminSocket := filepath.Join(dir, "admin.sock")
+			tt.prepare(t, adminSocket)
+			before, err := os.Lstat(adminSocket)
+			if err != nil {
+				t.Fatalf("stat stale admin path: %v", err)
+			}
+			cfgPath := writeConfig(t, unixAdminConfig(authSocket, adminSocket, ""))
+			app := startRunUnixServer(t, cfgPath, authSocket, nil)
+
+			after, err := os.Lstat(adminSocket)
+			if err != nil {
+				t.Fatalf("stat rebound admin socket: %v", err)
+			}
+			if after.Mode()&os.ModeSocket == 0 {
+				t.Fatalf("admin path mode type after recovery = %v, want Unix socket", after.Mode())
+			}
+			if os.SameFile(before, after) {
+				t.Fatal("stale admin path was not replaced with a newly bound socket")
+			}
+
+			client := unixHTTPClient(adminSocket)
+			res := requestAdminWithClient(t, client, "GET", "http://nauthd/metrics")
+			client.CloseIdleConnections()
+			if res.status != 200 || !strings.Contains(res.body, "go_goroutines ") {
+				t.Fatalf("GET /metrics over recovered admin socket status=%d body=%q, want 200 metrics", res.status, res.body)
+			}
+
+			app.stop(t)
+			for _, socketPath := range []string{authSocket, adminSocket} {
+				if _, err := os.Stat(socketPath); !os.IsNotExist(err) {
+					t.Fatalf("socket %s still exists after graceful shutdown: err=%v", socketPath, err)
+				}
+			}
+		})
+	}
+}
+
+func TestAdminUnixSocketRefusesLiveListener(t *testing.T) {
+	dir := t.TempDir()
+	authSocket := filepath.Join(dir, "auth.sock")
+	adminSocket := filepath.Join(dir, "admin.sock")
+	logPath := filepath.Join(dir, "nauthd.log")
+	live, err := net.Listen("unix", adminSocket)
+	if err != nil {
+		t.Fatalf("listen live admin unix socket: %v", err)
+	}
+	live.(*net.UnixListener).SetUnlinkOnClose(false)
+	t.Cleanup(func() {
+		_ = live.Close()
+		_ = os.Remove(adminSocket)
+	})
+	before, err := os.Lstat(adminSocket)
+	if err != nil {
+		t.Fatalf("stat live admin socket: %v", err)
+	}
+
+	cfgPath := writeConfig(t, fmt.Sprintf(`
+server:
+  listen: "unix:%s"
+log:
+  level: info
+  output: %q
+admin:
+  listen: "unix:%s"
+sources:
+  - name: static-block
+    type: inline
+    entries:
+      - cidr: "203.0.113.0/24"
+        reason: "static-cidr-block"
+`, authSocket, logPath, adminSocket))
+	app := startRunUnixServer(t, cfgPath, authSocket, nil)
+
+	authClient := unixHTTPClient(authSocket)
+	authRes := requestAuth(t, authClient, "GET", app.baseURL+"/", "203.0.113.5", "")
+	authClient.CloseIdleConnections()
+	if authRes.status != 403 || authRes.rejectReason != "static-cidr-block" || authRes.body != "" {
+		t.Fatalf("auth over unix socket = %+v, want 403 static-cidr-block and empty body", authRes)
+	}
+
+	after, err := os.Lstat(adminSocket)
+	if err != nil {
+		t.Fatalf("stat live admin socket after admin bind failure: %v", err)
+	}
+	if !os.SameFile(before, after) {
+		t.Fatal("live admin listener socket file was replaced or removed")
+	}
+	conn, err := net.DialTimeout("unix", adminSocket, 100*time.Millisecond)
+	if err != nil {
+		t.Fatalf("live admin listener no longer accepts connections: %v", err)
+	}
+	_ = conn.Close()
+
+	app.stop(t)
+	if _, err := os.Stat(authSocket); !os.IsNotExist(err) {
+		t.Fatalf("auth socket still exists after graceful shutdown: err=%v", err)
+	}
+	if _, err := os.Lstat(adminSocket); err != nil {
+		t.Fatalf("live admin socket was removed by failed admin startup: %v", err)
+	}
+
+	logData, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read log file: %v", err)
+	}
+	logs := string(logData)
+	for _, want := range []string{`"level":"error"`, `"message":"admin listen failed"`, adminSocket, "live"} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("log missing %q: %q", want, logs)
+		}
+	}
+	events := parseLogEvents(t, logs)
+	starts := findLogEvents(events, "starting nauthd")
+	if len(starts) != 1 {
+		t.Fatalf("starting nauthd events = %d, want 1; logs=%s", len(starts), logs)
+	}
+	if got := starts[0]["admin.listen"]; got != "unix:"+adminSocket {
+		t.Fatalf("startup summary admin.listen = %v, want configured %q; logs=%s", got, "unix:"+adminSocket, logs)
+	}
+	if got := starts[0]["admin.socket_mode"]; got != "0660" {
+		t.Fatalf("startup summary admin.socket_mode = %v, want 0660; logs=%s", got, logs)
+	}
+}
+
+func TestAdminUnixSocketBindFailureKeepsAuthServing(t *testing.T) {
+	dir := t.TempDir()
+	authSocket := filepath.Join(dir, "auth.sock")
+	missingDir := filepath.Join(dir, "missing")
+	adminSocket := filepath.Join(missingDir, "admin.sock")
+	logPath := filepath.Join(dir, "nauthd.log")
+	cfgPath := writeConfig(t, fmt.Sprintf(`
+server:
+  listen: "unix:%s"
+log:
+  level: info
+  output: %q
+admin:
+  listen: "unix:%s"
+sources:
+  - name: static-block
+    type: inline
+    entries:
+      - cidr: "203.0.113.0/24"
+        reason: "static-cidr-block"
+`, authSocket, logPath, adminSocket))
+	app := startRunUnixServer(t, cfgPath, authSocket, nil)
+
+	authClient := unixHTTPClient(authSocket)
+	authRes := requestAuth(t, authClient, "GET", app.baseURL+"/", "203.0.113.5", "")
+	authClient.CloseIdleConnections()
+	if authRes.status != 403 || authRes.rejectReason != "static-cidr-block" || authRes.body != "" {
+		t.Fatalf("auth over unix socket = %+v, want 403 static-cidr-block and empty body", authRes)
+	}
+
+	app.stop(t)
+	if _, err := os.Stat(authSocket); !os.IsNotExist(err) {
+		t.Fatalf("auth socket still exists after graceful shutdown: err=%v", err)
+	}
+	if _, err := os.Stat(missingDir); !os.IsNotExist(err) {
+		t.Fatalf("missing socket parent directory was created: err=%v", err)
+	}
+
+	logData, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read log file: %v", err)
+	}
+	logs := string(logData)
+	for _, want := range []string{`"level":"error"`, `"message":"admin listen failed"`, adminSocket} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("log missing %q: %q", want, logs)
+		}
+	}
+	events := parseLogEvents(t, logs)
+	starts := findLogEvents(events, "starting nauthd")
+	if len(starts) != 1 {
+		t.Fatalf("starting nauthd events = %d, want 1; logs=%s", len(starts), logs)
+	}
+	if got := starts[0]["admin.listen"]; got != "unix:"+adminSocket {
+		t.Fatalf("startup summary admin.listen = %v, want configured %q; logs=%s", got, "unix:"+adminSocket, logs)
+	}
+	if got := starts[0]["admin.socket_mode"]; got != "0660" {
+		t.Fatalf("startup summary admin.socket_mode = %v, want 0660; logs=%s", got, logs)
+	}
+}
+
+func TestAdminUnixSocketStartupLogShowsPathAndMode(t *testing.T) {
+	tests := []struct {
+		name       string
+		adminExtra string
+		wantMode   string
+	}{
+		{name: "default mode", adminExtra: "", wantMode: "0660"},
+		{name: "configured mode", adminExtra: "  socket_mode: \"0600\"\n", wantMode: "0600"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			authSocket := filepath.Join(dir, "auth.sock")
+			adminSocket := filepath.Join(dir, "admin.sock")
+			logPath := filepath.Join(dir, "nauthd.log")
+			cfgPath := writeConfig(t, fmt.Sprintf(`
+server:
+  listen: "unix:%s"
+log:
+  level: info
+  output: %q
+admin:
+  listen: "unix:%s"
+%ssources:
+  - name: static-block
+    type: inline
+    entries:
+      - cidr: "203.0.113.0/24"
+        reason: "static-cidr-block"
+`, authSocket, logPath, adminSocket, tt.adminExtra))
+			app := startRunUnixServer(t, cfgPath, authSocket, nil)
+			app.stop(t)
+
+			logData, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatalf("read log file: %v", err)
+			}
+			events := parseLogEvents(t, string(logData))
+			starts := findLogEvents(events, "starting nauthd")
+			if len(starts) != 1 {
+				t.Fatalf("starting nauthd events = %d, want 1; logs=%s", len(starts), string(logData))
+			}
+			if got := starts[0]["admin.listen"]; got != adminSocket {
+				t.Fatalf("startup admin.listen = %v, want %q", got, adminSocket)
+			}
+			if got := starts[0]["admin.socket_mode"]; got != tt.wantMode {
+				t.Fatalf("startup admin.socket_mode = %v, want %s", got, tt.wantMode)
+			}
+			if got := starts[0]["listen"]; got != authSocket {
+				t.Fatalf("startup listen = %v, want %q", got, authSocket)
+			}
+			if got := starts[0]["socket_mode"]; got != "0660" {
+				t.Fatalf("startup socket_mode = %v, want 0660", got)
+			}
+		})
 	}
 }
 
