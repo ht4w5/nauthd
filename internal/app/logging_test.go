@@ -88,6 +88,9 @@ sources:
 	if got := start["admin.listen"]; got != adminAddr {
 		t.Errorf("admin.listen = %v, want %q", got, adminAddr)
 	}
+	if got, ok := start["socket_mode"]; ok {
+		t.Errorf("socket_mode = %v present with TCP listen, want omitted", got)
+	}
 	if got, ok := start["refresh_interval"].(float64); !ok || got != 30000 {
 		t.Errorf("refresh_interval = %v (%T), want 30000", start["refresh_interval"], start["refresh_interval"])
 	}

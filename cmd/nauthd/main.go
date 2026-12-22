@@ -36,7 +36,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		version     bool
 	)
 	fs.StringVarP(&configPath, "config", "c", "./config.yaml", "path to YAML config file")
-	fs.StringVar(&listen, "listen", "", "override server.listen from config")
+	fs.StringVar(&listen, "listen", "", "override server.listen from config (host:port or unix:/path)")
 	fs.StringVar(&logLevel, "log-level", "info", "zerolog level: debug|info|warn|error")
 	fs.StringVar(&logFormat, "log-format", "json", "json|console")
 	fs.BoolVarP(&dryRun, "dry-run", "d", false, "load and validate config, then exit (no server, no fetch)")

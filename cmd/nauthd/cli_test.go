@@ -48,6 +48,7 @@ func TestHelpFlagUsesPflagBuiltInHelp(t *testing.T) {
 				"--log-format string",
 				"--version",
 				"path to YAML config file",
+				"host:port or unix:/path",
 			} {
 				if !strings.Contains(out, want) {
 					t.Fatalf("help output missing %q:\n%s", want, out)

@@ -33,6 +33,7 @@ type AdminConfig struct {
 
 type ServerConfig struct {
 	Listen               string `yaml:"listen"`
+	SocketMode           string `yaml:"socket_mode"`
 	MaxRejectReasonBytes int    `yaml:"max_reject_reason_bytes"`
 }
 
@@ -141,6 +142,9 @@ func (c *Config) Validate() error {
 	if err := validateListenAddr(c.Server.Listen); err != nil {
 		return fmt.Errorf("server.listen %q: %w", c.Server.Listen, err)
 	}
+	if err := validateSocketModeSetting("server", c.Server.Listen, c.Server.SocketMode); err != nil {
+		return err
+	}
 	if strings.TrimSpace(c.Admin.Listen) != "" {
 		if err := validateListenAddr(c.Admin.Listen); err != nil {
 			return fmt.Errorf("admin.listen %q: %w", c.Admin.Listen, err)
@@ -197,6 +201,53 @@ func (c *Config) Validate() error {
 	return nil
 }
 
+// EffectiveServerSocketMode returns the configured Unix socket mode or the
+// default 0660 when socket_mode is unset.
+func (c *Config) EffectiveServerSocketMode() os.FileMode {
+	return effectiveSocketMode(c.Server.SocketMode)
+}
+
+func effectiveSocketMode(raw string) os.FileMode {
+	if raw == "" {
+		return os.FileMode(0o660)
+	}
+	mode, err := parseSocketMode(raw)
+	if err != nil {
+		return os.FileMode(0o660)
+	}
+	return mode
+}
+
+func validateSocketModeSetting(section, listen, mode string) error {
+	if mode == "" {
+		return nil
+	}
+	if !strings.HasPrefix(listen, "unix:") {
+		return fmt.Errorf("%s.socket_mode is only allowed when %s.listen is a unix socket", section, section)
+	}
+	if _, err := parseSocketMode(mode); err != nil {
+		return fmt.Errorf("%s.socket_mode %q: %w", section, mode, err)
+	}
+	return nil
+}
+
+func parseSocketMode(raw string) (os.FileMode, error) {
+	if len(raw) < 3 || len(raw) > 4 {
+		return 0, fmt.Errorf("must be three or four octal digits")
+	}
+	var n uint64
+	for _, r := range raw {
+		if r < '0' || r > '7' {
+			return 0, fmt.Errorf("must be three or four octal digits")
+		}
+		n = n*8 + uint64(r-'0')
+	}
+	if n > 0o777 {
+		return 0, fmt.Errorf("must be at most 0777")
+	}
+	return os.FileMode(n), nil
+}
+
 // EffectiveMaxBytes returns the Source max_bytes override or the refresh.http
 // default when unset.
 func (c *Config) EffectiveMaxBytes(src *SourceConfig) int64 {
@@ -227,6 +278,21 @@ func (c *Config) EffectiveRetries(src *SourceConfig) int {
 func validateListenAddr(raw string) error {
 	if strings.ContainsAny(raw, " \t\r\n") {
 		return fmt.Errorf("must not contain whitespace")
+	}
+	if path, ok := strings.CutPrefix(raw, "unix:"); ok {
+		if path == "" {
+			return fmt.Errorf("unix socket path must not be empty")
+		}
+		if strings.ContainsRune(path, 0) {
+			return fmt.Errorf("unix socket path must not contain NUL")
+		}
+		if !strings.HasPrefix(path, "/") {
+			return fmt.Errorf("unix socket path %q must be an absolute path", path)
+		}
+		if len(path) > 107 {
+			return fmt.Errorf("unix socket path must be at most 107 bytes, got %d", len(path))
+		}
+		return nil
 	}
 	host, port, err := net.SplitHostPort(raw)
 	if err != nil {

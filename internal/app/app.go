@@ -15,6 +15,7 @@ import (
 
 	"github.com/ht4w5/nauthd/internal/infra/admin"
 	"github.com/ht4w5/nauthd/internal/infra/config"
+	"github.com/ht4w5/nauthd/internal/infra/listen"
 	"github.com/ht4w5/nauthd/internal/infra/metrics"
 )
 
@@ -65,7 +66,8 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	ln, err := net.Listen("tcp", cfg.Server.Listen)
+	socketMode := cfg.EffectiveServerSocketMode()
+	ln, err := listen.New(cfg.Server.Listen, socketMode)
 	if err != nil {
 		logger.Error().Err(err).Msg("listen failed")
 		fmt.Fprintf(stderr, "%v\n", err)
@@ -95,6 +97,9 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) int {
 		Int("sources", len(cfg.Sources)).
 		Int("whitelist_entries", len(cfg.Whitelist.CIDRs)).
 		Int("max_reject_reason_bytes", cfg.Server.MaxRejectReasonBytes)
+	if strings.HasPrefix(cfg.Server.Listen, "unix:") {
+		startup = startup.Str("socket_mode", fmt.Sprintf("%04o", socketMode))
+	}
 	if adminLn != nil {
 		startup = startup.Str("admin.listen", adminLn.Addr().String())
 	} else if strings.TrimSpace(cfg.Admin.Listen) != "" {

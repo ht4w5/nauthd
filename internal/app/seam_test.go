@@ -188,6 +188,87 @@ func freeAddr(t *testing.T) string {
 	return addr
 }
 
+func unixInlineConfig(socketPath, serverExtra string) string {
+	return fmt.Sprintf(`
+server:
+  listen: "unix:%s"
+%slog:
+  level: error
+  output: stderr
+sources:
+  - name: static-block
+    type: inline
+    entries:
+      - cidr: "203.0.113.0/24"
+        reason: "static-cidr-block"
+`, socketPath, serverExtra)
+}
+
+func unixHTTPClient(socketPath string) *stdhttp.Client {
+	tr := &stdhttp.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", socketPath)
+		},
+	}
+	return &stdhttp.Client{Transport: tr}
+}
+
+func startRunUnixServer(t *testing.T, cfgPath, socketPath string, configure func(*Options)) *runningApp {
+	t.Helper()
+	opts := Options{
+		ConfigPath: cfgPath,
+		LogLevel:   "info",
+		LogFormat:  "json",
+	}
+	if configure != nil {
+		configure(&opts)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	stdout := &syncBuffer{}
+	stderr := &syncBuffer{}
+	exitCh := make(chan int, 1)
+	go func() {
+		exitCh <- Run(ctx, opts, stdout, stderr)
+	}()
+	app := &runningApp{
+		baseURL: "http://nauthd",
+		stderr:  stderr,
+		cancel:  cancel,
+		exitCh:  exitCh,
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		select {
+		case code := <-exitCh:
+			t.Fatalf("run exited early with code %d; stderr=%q", code, stderr.String())
+		default:
+		}
+		conn, err := net.DialTimeout("unix", socketPath, 50*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			return app
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("unix server did not start; stderr=%q", stderr.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func writeStaleUnixSocket(t *testing.T, socketPath string) {
+	t.Helper()
+	ln, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatalf("listen stale unix socket: %v", err)
+	}
+	ln.(*net.UnixListener).SetUnlinkOnClose(false)
+	if err := ln.Close(); err != nil {
+		t.Fatalf("close stale unix socket: %v", err)
+	}
+}
+
 type adminResult struct {
 	status      int
 	contentType string
@@ -348,6 +429,312 @@ func TestAuthEndpointInlineCIDRDecisions(t *testing.T) {
 				t.Fatalf("response body = %q, want empty", res.body)
 			}
 		})
+	}
+}
+
+func TestAuthEndpointDecisionsOverUnixSocket(t *testing.T) {
+	socketPath := filepath.Join(t.TempDir(), "nauthd.sock")
+	cfgPath := writeConfig(t, unixInlineConfig(socketPath, ""))
+	app := startRunUnixServer(t, cfgPath, socketPath, nil)
+	client := unixHTTPClient(socketPath)
+	t.Cleanup(client.CloseIdleConnections)
+
+	tcp := startSeam(t, loadConfig(t, inlineCIDRConfig))
+
+	tests := []struct {
+		name       string
+		ip         string
+		wantStatus int
+		wantReason string
+	}{
+		{name: "allow", ip: "198.51.100.7", wantStatus: 200},
+		{name: "deny", ip: "203.0.113.42", wantStatus: 403, wantReason: "static-cidr-block"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := requestAuth(t, client, "GET", app.baseURL+"/", tt.ip, "")
+			want := requestAuth(t, nil, "GET", tcp.URL+"/", tt.ip, "")
+			if got.status != tt.wantStatus || got.status != want.status {
+				t.Fatalf("status = %d (TCP %d), want %d", got.status, want.status, tt.wantStatus)
+			}
+			if tt.wantStatus == 403 {
+				if got.rejectReason != tt.wantReason {
+					t.Fatalf("reject reason = %q, want %q", got.rejectReason, tt.wantReason)
+				}
+				if len(got.reasonValues) != 1 {
+					t.Fatalf("Reject reason values = %v, want exactly one", got.reasonValues)
+				}
+				if got.rejectReason != want.rejectReason || len(got.reasonValues) != len(want.reasonValues) {
+					t.Fatalf("unix rejection = %q/%v, TCP = %q/%v; want identical", got.rejectReason, got.reasonValues, want.rejectReason, want.reasonValues)
+				}
+			} else if len(got.reasonValues) != 0 || got.rejectReason != "" {
+				t.Fatalf("allowed response has Reject reason %v", got.reasonValues)
+			}
+			if got.body != "" || got.body != want.body {
+				t.Fatalf("body = %q (TCP %q), want empty", got.body, want.body)
+			}
+		})
+	}
+
+	app.stop(t)
+	if _, err := os.Stat(socketPath); !os.IsNotExist(err) {
+		t.Fatalf("socket still exists after graceful shutdown: err=%v", err)
+	}
+}
+
+func TestUnixSocketModeAfterBind(t *testing.T) {
+	tests := []struct {
+		name        string
+		serverExtra string
+		wantPerm    os.FileMode
+	}{
+		{name: "default 0660", serverExtra: "", wantPerm: 0o660},
+		{name: "configured 0600", serverExtra: "  socket_mode: \"0600\"\n", wantPerm: 0o600},
+		{name: "configured 0666", serverExtra: "  socket_mode: \"0666\"\n", wantPerm: 0o666},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			socketPath := filepath.Join(t.TempDir(), "nauthd.sock")
+			cfgPath := writeConfig(t, unixInlineConfig(socketPath, tt.serverExtra))
+			app := startRunUnixServer(t, cfgPath, socketPath, nil)
+
+			fi, err := os.Lstat(socketPath)
+			if err != nil {
+				t.Fatalf("stat socket: %v", err)
+			}
+			if fi.Mode()&os.ModeSocket == 0 {
+				t.Fatalf("socket mode type = %v, want Unix socket", fi.Mode())
+			}
+			if got := fi.Mode().Perm(); got != tt.wantPerm {
+				t.Fatalf("socket permissions = %04o, want %04o", got, tt.wantPerm)
+			}
+			app.stop(t)
+			if _, err := os.Stat(socketPath); !os.IsNotExist(err) {
+				t.Fatalf("socket still exists after graceful shutdown: err=%v", err)
+			}
+		})
+	}
+}
+
+func TestUnixSocketRecoversStalePath(t *testing.T) {
+	tests := []struct {
+		name    string
+		prepare func(t *testing.T, path string)
+	}{
+		{
+			name: "dead socket file",
+			prepare: func(t *testing.T, path string) {
+				writeStaleUnixSocket(t, path)
+			},
+		},
+		{
+			name: "non-socket file",
+			prepare: func(t *testing.T, path string) {
+				if err := os.WriteFile(path, []byte("not a socket"), 0o600); err != nil {
+					t.Fatalf("write non-socket file: %v", err)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			socketPath := filepath.Join(t.TempDir(), "nauthd.sock")
+			tt.prepare(t, socketPath)
+			before, err := os.Lstat(socketPath)
+			if err != nil {
+				t.Fatalf("stat stale path: %v", err)
+			}
+			cfgPath := writeConfig(t, unixInlineConfig(socketPath, ""))
+			app := startRunUnixServer(t, cfgPath, socketPath, nil)
+
+			after, err := os.Lstat(socketPath)
+			if err != nil {
+				t.Fatalf("stat rebound socket: %v", err)
+			}
+			if after.Mode()&os.ModeSocket == 0 {
+				t.Fatalf("mode type after recovery = %v, want Unix socket", after.Mode())
+			}
+			if os.SameFile(before, after) {
+				t.Fatal("stale path was not replaced with a newly bound socket")
+			}
+
+			client := unixHTTPClient(socketPath)
+			t.Cleanup(client.CloseIdleConnections)
+			res := requestAuth(t, client, "GET", app.baseURL+"/", "203.0.113.5", "")
+			if res.status != 403 || res.rejectReason != "static-cidr-block" || len(res.reasonValues) != 1 || res.body != "" {
+				t.Fatalf("auth result = %+v, want 403 with one static-cidr-block reason and empty body", res)
+			}
+			app.stop(t)
+			if _, err := os.Stat(socketPath); !os.IsNotExist(err) {
+				t.Fatalf("socket still exists after graceful shutdown: err=%v", err)
+			}
+		})
+	}
+}
+
+func TestUnixSocketRefusesLiveListener(t *testing.T) {
+	socketPath := filepath.Join(t.TempDir(), "nauthd.sock")
+	live, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatalf("listen live unix socket: %v", err)
+	}
+	t.Cleanup(func() { _ = live.Close() })
+
+	before, err := os.Lstat(socketPath)
+	if err != nil {
+		t.Fatalf("stat live socket: %v", err)
+	}
+	cfgPath := writeConfig(t, unixInlineConfig(socketPath, ""))
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	stdout := &syncBuffer{}
+	stderr := &syncBuffer{}
+	code := Run(ctx, Options{ConfigPath: cfgPath, LogLevel: "error", LogFormat: "json"}, stdout, stderr)
+	if code != 1 {
+		t.Fatalf("run exit code = %d, want 1; stderr=%q", code, stderr.String())
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("run did not refuse promptly: ctx err=%v", ctx.Err())
+	}
+	for _, want := range []string{socketPath, "live"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Fatalf("stderr = %q, want it to mention %q", stderr.String(), want)
+		}
+	}
+
+	after, err := os.Lstat(socketPath)
+	if err != nil {
+		t.Fatalf("stat live socket after refusal: %v", err)
+	}
+	if !os.SameFile(before, after) {
+		t.Fatal("live listener socket file was replaced or removed")
+	}
+	conn, err := net.DialTimeout("unix", socketPath, 100*time.Millisecond)
+	if err != nil {
+		t.Fatalf("live listener no longer accepts connections: %v", err)
+	}
+	_ = conn.Close()
+}
+
+func TestUnixSocketShutdownPreservesReplacementSocket(t *testing.T) {
+	socketPath := filepath.Join(t.TempDir(), "nauthd.sock")
+	cfgPath := writeConfig(t, unixInlineConfig(socketPath, ""))
+	app := startRunUnixServer(t, cfgPath, socketPath, nil)
+
+	original, err := os.Lstat(socketPath)
+	if err != nil {
+		t.Fatalf("stat original socket: %v", err)
+	}
+	if err := os.Remove(socketPath); err != nil {
+		t.Fatalf("remove original path: %v", err)
+	}
+	replacement, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatalf("listen replacement socket: %v", err)
+	}
+	replacement.(*net.UnixListener).SetUnlinkOnClose(false)
+	t.Cleanup(func() {
+		_ = replacement.Close()
+		_ = os.Remove(socketPath)
+	})
+	replacementFi, err := os.Lstat(socketPath)
+	if err != nil {
+		t.Fatalf("stat replacement socket: %v", err)
+	}
+	if os.SameFile(original, replacementFi) {
+		t.Fatal("replacement socket unexpectedly has the original inode")
+	}
+
+	app.stop(t)
+
+	after, err := os.Lstat(socketPath)
+	if err != nil {
+		t.Fatalf("replacement socket was removed by old instance shutdown: %v", err)
+	}
+	if !os.SameFile(replacementFi, after) {
+		t.Fatal("replacement socket was replaced during old instance shutdown")
+	}
+	conn, err := net.DialTimeout("unix", socketPath, 100*time.Millisecond)
+	if err != nil {
+		t.Fatalf("replacement socket does not accept connections after old shutdown: %v", err)
+	}
+	_ = conn.Close()
+}
+
+func TestUnixSocketStartupLogShowsPathAndMode(t *testing.T) {
+	dir := t.TempDir()
+	socketPath := filepath.Join(dir, "nauthd.sock")
+	logPath := filepath.Join(dir, "nauthd.log")
+	cfgPath := writeConfig(t, fmt.Sprintf(`
+server:
+  listen: "unix:%s"
+log:
+  level: info
+  output: %q
+sources:
+  - name: static-block
+    type: inline
+    entries:
+      - cidr: "203.0.113.0/24"
+        reason: "static-cidr-block"
+`, socketPath, logPath))
+	app := startRunUnixServer(t, cfgPath, socketPath, nil)
+	app.stop(t)
+
+	logData, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read log file: %v", err)
+	}
+	events := parseLogEvents(t, string(logData))
+	starts := findLogEvents(events, "starting nauthd")
+	if len(starts) != 1 {
+		t.Fatalf("starting nauthd events = %d, want 1; logs=%s", len(starts), string(logData))
+	}
+	if got := starts[0]["listen"]; got != socketPath {
+		t.Fatalf("startup listen = %v, want socket path %q", got, socketPath)
+	}
+	if got := starts[0]["socket_mode"]; got != "0660" {
+		t.Fatalf("startup socket_mode = %v, want 0660", got)
+	}
+}
+
+func TestRunListenOverrideAcceptsUnixSocket(t *testing.T) {
+	socketPath := filepath.Join(t.TempDir(), "nauthd.sock")
+	cfgPath := writeConfig(t, unixInlineConfig(filepath.Join(t.TempDir(), "unused.sock"), ""))
+	app := startRunUnixServer(t, cfgPath, socketPath, func(opts *Options) {
+		opts.Listen = "unix:" + socketPath
+	})
+	client := unixHTTPClient(socketPath)
+	t.Cleanup(client.CloseIdleConnections)
+	res := requestAuth(t, client, "GET", app.baseURL+"/", "203.0.113.5", "")
+	if res.status != 403 || res.rejectReason != "static-cidr-block" || res.body != "" {
+		t.Fatalf("auth result = %+v, want 403 static-cidr-block and empty body", res)
+	}
+	app.stop(t)
+	if _, err := os.Stat(socketPath); !os.IsNotExist(err) {
+		t.Fatalf("socket still exists after graceful shutdown: err=%v", err)
+	}
+}
+
+func TestRunListenOverrideRejectsInvalidUnixPath(t *testing.T) {
+	cfgPath := writeConfig(t, inlineCIDRConfig)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	stdout := &syncBuffer{}
+	stderr := &syncBuffer{}
+	code := Run(ctx, Options{
+		ConfigPath: cfgPath,
+		Listen:     "unix:relative.sock",
+		LogLevel:   "error",
+		LogFormat:  "json",
+	}, stdout, stderr)
+	if code != 1 {
+		t.Fatalf("run exit code = %d, want 1; stderr=%q", code, stderr.String())
+	}
+	for _, want := range []string{"unix", "absolute"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Fatalf("stderr = %q, want it to mention %q", stderr.String(), want)
+		}
 	}
 }
 

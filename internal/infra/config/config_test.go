@@ -192,6 +192,8 @@ func TestDecodeListenValidation(t *testing.T) {
 		"[::1]:9090",
 		"127.0.0.1:0",
 		"0.0.0.0:65535",
+		"unix:/run/nauthd/nauthd.sock",
+		"unix:/tmp/a.sock",
 	}
 	invalid := []string{
 		"not-an-address",
@@ -206,6 +208,14 @@ func TestDecodeListenValidation(t *testing.T) {
 		"[::1]",
 		"local host:9090",
 		"127.0.0.1 :9090",
+		"unix:",
+		"unix:relative.sock",
+		"unix:./nauthd.sock",
+		"unix:/run/nauthd/nauthd sock.sock",
+		"unix:/run/nauthd/nauthd\n.sock",
+		"unix:/run/nauthd/nauthd\t.sock",
+		"unix:/" + strings.Repeat("a", 107),
+		"unix:/run/\x00nauthd.sock",
 	}
 
 	for _, section := range sections {
@@ -228,6 +238,113 @@ func TestDecodeListenValidation(t *testing.T) {
 						t.Fatalf("Decode() with %s.listen=%q error = %q, want it to name %s.listen", section.name, addr, err, section.name)
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestDecodeUnixListenPathLengthBoundary(t *testing.T) {
+	const maxPathLen = 107
+	atLimit := "/" + strings.Repeat("a", maxPathLen-1)
+	overLimit := "/" + strings.Repeat("a", maxPathLen)
+	t.Run("accepts 107-byte path", func(t *testing.T) {
+		cfg := mustDecode(t, strings.Replace(minimalValidConfig, `listen: "127.0.0.1:8080"`, fmt.Sprintf("listen: %q", "unix:"+atLimit), 1))
+		if cfg.Server.Listen != "unix:"+atLimit {
+			t.Fatalf("server.listen = %q, want unix:%s", cfg.Server.Listen, atLimit)
+		}
+	})
+	t.Run("rejects 108-byte path", func(t *testing.T) {
+		_, err := decode(t, strings.Replace(minimalValidConfig, `listen: "127.0.0.1:8080"`, fmt.Sprintf("listen: %q", "unix:"+overLimit), 1))
+		if err == nil {
+			t.Fatal("expected validation error for over-length unix path")
+		}
+		for _, want := range []string{"server.listen", "107"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("error = %q, want it to mention %q", err, want)
+			}
+		}
+	})
+}
+
+func TestDecodeServerSocketMode(t *testing.T) {
+	unixBase := strings.Replace(
+		minimalValidConfig,
+		`listen: "127.0.0.1:8080"`,
+		`listen: "unix:/run/nauthd/nauthd.sock"`,
+		1,
+	)
+	withMode := func(raw string) string {
+		return strings.Replace(unixBase, "server:\n", "server:\n  socket_mode: "+raw+"\n", 1)
+	}
+
+	valid := []struct {
+		name string
+		yaml string
+		want uint32
+	}{
+		{name: "unset defaults to 0660", yaml: unixBase, want: 0o660},
+		{name: "quoted 0660", yaml: withMode(`"0660"`), want: 0o660},
+		{name: "unquoted 0660", yaml: withMode(`0660`), want: 0o660},
+		{name: "three digit 660", yaml: withMode(`"660"`), want: 0o660},
+		{name: "three digit 600", yaml: withMode(`"600"`), want: 0o600},
+		{name: "0666", yaml: withMode(`"0666"`), want: 0o666},
+		{name: "0777", yaml: withMode(`"0777"`), want: 0o777},
+		{name: "777", yaml: withMode(`"777"`), want: 0o777},
+		{name: "0000", yaml: withMode(`"0000"`), want: 0},
+	}
+	for _, tt := range valid {
+		t.Run("accept "+tt.name, func(t *testing.T) {
+			cfg := mustDecode(t, tt.yaml)
+			if got := uint32(cfg.EffectiveServerSocketMode()); got != tt.want {
+				t.Fatalf("EffectiveServerSocketMode() = %04o, want %04o", got, tt.want)
+			}
+		})
+	}
+
+	invalid := []string{
+		`"0668"`,
+		`"0888"`,
+		`"0780"`,
+		`"66"`,
+		`"00660"`,
+		`"1000"`,
+		`"0778"`,
+		`"0o660"`,
+		`"-0660"`,
+		`"0660x"`,
+		`"0777 "`,
+		`"7777"`,
+		`"999"`,
+	}
+	for _, raw := range invalid {
+		t.Run("reject "+raw, func(t *testing.T) {
+			_, err := decode(t, withMode(raw))
+			if err == nil {
+				t.Fatalf("Decode() accepted invalid socket_mode %s", raw)
+			}
+			if !strings.Contains(err.Error(), "server.socket_mode") {
+				t.Fatalf("error = %q, want it to name server.socket_mode", err)
+			}
+		})
+	}
+
+	for _, listen := range []string{"127.0.0.1:8080", "localhost:8080"} {
+		t.Run("reject socket_mode with TCP listen "+listen, func(t *testing.T) {
+			yaml := strings.Replace(
+				minimalValidConfig,
+				`listen: "127.0.0.1:8080"`,
+				fmt.Sprintf("listen: %q", listen),
+				1,
+			)
+			yaml = strings.Replace(yaml, "server:\n", "server:\n  socket_mode: \"0660\"\n", 1)
+			_, err := decode(t, yaml)
+			if err == nil {
+				t.Fatal("expected validation error for socket_mode with TCP listen")
+			}
+			for _, want := range []string{"server.socket_mode", "server.listen"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error = %q, want it to mention %q", err, want)
+				}
 			}
 		})
 	}
