@@ -1,36 +1,16 @@
-// Package policy implements nauthd's post-deny-rule policy DSL.
+// Package policy implements nauthd's Policy DSL evaluated after deny Rules.
 package policy
 
 import (
 	"fmt"
-	"net/netip"
 	"regexp"
 	"strings"
 
 	"github.com/ht4w5/nauthd/internal/domain/acl"
+	"github.com/ht4w5/nauthd/internal/domain/client"
 )
 
-// Request is the input available to policy filters.
-type Request struct {
-	IP    netip.Addr
-	URI   string
-	Agent string
-}
-
-// Result is the outcome of evaluating the policy DSL for one Request.
-type Result struct {
-	Allowed      bool
-	RejectReason string
-	Bandwidth    int64
-}
-
-// Allow returns a default allow Result without a bandwidth limit.
-func Allow() Result { return Result{Allowed: true} }
-
-// Deny returns a deny Result carrying a validated reject reason.
-func Deny(reason string) Result { return Result{Allowed: false, RejectReason: reason} }
-
-// Rule is one YAML policy rule: a boolean filter plus exactly one action.
+// Rule is one YAML Policy rule: a boolean filter plus exactly one action.
 type Rule struct {
 	Name   string
 	Filter string
@@ -42,7 +22,7 @@ type Rule struct {
 // AllowAction stops evaluation with allow and an optional bandwidth limit in
 // bytes per second.
 type AllowAction struct {
-	Bandwidth int64
+	Bandwidth *int64
 }
 
 // DenyAction stops evaluation with deny and a reject reason.
@@ -50,7 +30,7 @@ type DenyAction struct {
 	Reason string
 }
 
-// GotoAction jumps to another rule by name.
+// GotoAction jumps to another Policy rule by name.
 type GotoAction struct {
 	Rule string
 }
@@ -64,14 +44,14 @@ type compiledRule struct {
 	isGoto bool
 }
 
-// Program is an immutable compiled policy.
-type Program struct {
+// Compiled is an immutable compiled Policy.
+type Compiled struct {
 	rules  []compiledRule
 	byName map[string]int
 }
 
-// Compile validates and compiles an ordered list of policy rules.
-func Compile(rules []Rule, reasonRegex string) (*Program, error) {
+// Compile validates and compiles an ordered list of Policy rules.
+func Compile(rules []Rule, reasonRegex string) (*Compiled, error) {
 	var reasonRE *regexp.Regexp
 	if reasonRegex != "" {
 		re, err := regexp.Compile(reasonRegex)
@@ -81,7 +61,7 @@ func Compile(rules []Rule, reasonRegex string) (*Program, error) {
 		reasonRE = re
 	}
 
-	program := &Program{
+	program := &Compiled{
 		rules:  make([]compiledRule, 0, len(rules)),
 		byName: make(map[string]int, len(rules)),
 	}
@@ -90,7 +70,7 @@ func Compile(rules []Rule, reasonRegex string) (*Program, error) {
 			return nil, fmt.Errorf("policy.rules[%d].name must not be empty", i)
 		}
 		if _, dup := program.byName[rule.Name]; dup {
-			return nil, fmt.Errorf("policy.rules[%d]: duplicate rule name %q", i, rule.Name)
+			return nil, fmt.Errorf("policy.rules[%d]: duplicate Policy rule name %q", i, rule.Name)
 		}
 		actionCount := 0
 		if rule.Allow != nil {
@@ -104,36 +84,36 @@ func Compile(rules []Rule, reasonRegex string) (*Program, error) {
 		}
 		if actionCount != 1 {
 			return nil, fmt.Errorf(
-				"policy rule %q: exactly one of allow, deny, or goto is required",
+				"Policy rule %q: exactly one of allow, deny, or goto is required",
 				rule.Name,
 			)
 		}
-		if rule.Allow != nil && rule.Allow.Bandwidth < 0 {
+		if rule.Allow != nil && rule.Allow.Bandwidth != nil && *rule.Allow.Bandwidth <= 0 {
 			return nil, fmt.Errorf(
-				"policy rule %q: allow.bandwidth must not be negative",
+				"Policy rule %q: allow.bandwidth must be positive",
 				rule.Name,
 			)
 		}
 		if rule.Deny != nil {
 			if !acl.ValidReason(rule.Deny.Reason) {
 				return nil, fmt.Errorf(
-					"policy rule %q: invalid deny.reason %q: must be non-empty printable ASCII without colon/whitespace, at most %d bytes",
+					"Policy rule %q: invalid deny.reason %q: must be non-empty printable ASCII without colon/whitespace, at most %d bytes",
 					rule.Name, rule.Deny.Reason, acl.MaxReasonBytes,
 				)
 			}
 			if reasonRE != nil && !reasonRE.MatchString(rule.Deny.Reason) {
 				return nil, fmt.Errorf(
-					"policy rule %q: deny.reason %q does not match policy.reason_regex %q",
+					"Policy rule %q: deny.reason %q does not match policy.reason_regex %q",
 					rule.Name, rule.Deny.Reason, reasonRegex,
 				)
 			}
 		}
 		if rule.Goto != nil && strings.TrimSpace(rule.Goto.Rule) == "" {
-			return nil, fmt.Errorf("policy rule %q: goto.rule must not be empty", rule.Name)
+			return nil, fmt.Errorf("Policy rule %q: goto.rule must not be empty", rule.Name)
 		}
 		filter, err := parseFilter(rule.Filter)
 		if err != nil {
-			return nil, fmt.Errorf("policy rule %q filter: %w", rule.Name, err)
+			return nil, fmt.Errorf("Policy rule %q filter: %w", rule.Name, err)
 		}
 		program.byName[rule.Name] = i
 		program.rules = append(program.rules, compiledRule{
@@ -151,7 +131,7 @@ func Compile(rules []Rule, reasonRegex string) (*Program, error) {
 		target, ok := program.byName[rule.Goto.Rule]
 		if !ok {
 			return nil, fmt.Errorf(
-				"policy rule %q: goto target %q does not exist",
+				"Policy rule %q: goto target %q does not exist",
 				rule.Name, rule.Goto.Rule,
 			)
 		}
@@ -164,7 +144,7 @@ func Compile(rules []Rule, reasonRegex string) (*Program, error) {
 	return program, nil
 }
 
-func (p *Program) checkGotoCycles() error {
+func (p *Compiled) checkGotoCycles() error {
 	const (
 		unvisited = 0
 		visiting  = 1
@@ -175,11 +155,18 @@ func (p *Program) checkGotoCycles() error {
 	visit = func(i int) error {
 		switch state[i] {
 		case visiting:
-			return fmt.Errorf("policy rule %q: goto cycle detected", p.rules[i].name)
+			return fmt.Errorf("Policy rule %q: goto cycle detected", p.rules[i].name)
 		case done:
 			return nil
 		}
 		state[i] = visiting
+		// Normal fallthrough advances to the next Policy rule; a goto adds a jump to
+		// its target. Any cycle through either edge can loop at runtime.
+		if i+1 < len(p.rules) {
+			if err := visit(i + 1); err != nil {
+				return err
+			}
+		}
 		if p.rules[i].isGoto {
 			if err := visit(p.rules[i].gotoTo); err != nil {
 				return err
@@ -196,33 +183,38 @@ func (p *Program) checkGotoCycles() error {
 	return nil
 }
 
-// Evaluate runs the policy pipeline for req. A nil or empty Program allows.
-func (p *Program) Evaluate(req Request) Result {
+// Evaluate runs the Policy pipeline for identity. A nil or empty Compiled
+// Policy allows.
+func (p *Compiled) Evaluate(identity client.Identity) acl.Decision {
 	if p == nil || len(p.rules) == 0 {
-		return Allow()
+		return acl.Allow()
 	}
 	maxSteps := len(p.rules) + 1
 	steps := 0
 	for idx := 0; idx < len(p.rules); {
 		if steps >= maxSteps {
-			return Allow()
+			return acl.Deny("policy-evaluation-limit")
 		}
 		steps++
 		rule := p.rules[idx]
-		if !rule.filter.eval(req) {
+		if !rule.filter.eval(identity) {
 			idx++
 			continue
 		}
 		switch {
 		case rule.allow != nil:
-			return Result{Allowed: true, Bandwidth: rule.allow.Bandwidth}
+			var bandwidth int64
+			if rule.allow.Bandwidth != nil {
+				bandwidth = *rule.allow.Bandwidth
+			}
+			return acl.AllowWithBandwidth(bandwidth)
 		case rule.deny != nil:
-			return Deny(rule.deny.Reason)
+			return acl.Deny(rule.deny.Reason)
 		case rule.isGoto:
 			idx = rule.gotoTo
 		default:
 			idx++
 		}
 	}
-	return Allow()
+	return acl.Allow()
 }

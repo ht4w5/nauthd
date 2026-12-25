@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/ht4w5/nauthd/internal/domain/acl"
+	"github.com/ht4w5/nauthd/internal/domain/client"
 	"github.com/ht4w5/nauthd/internal/domain/policy"
 )
 
@@ -14,7 +15,7 @@ type staticReader struct {
 
 func (r staticReader) Load() *acl.Ruleset { return r.ruleset }
 
-func compilePolicy(t *testing.T, rules []policy.Rule) *policy.Program {
+func compilePolicy(t *testing.T, rules []policy.Rule) *policy.Compiled {
 	t.Helper()
 	program, err := policy.Compile(rules, "")
 	if err != nil {
@@ -23,13 +24,23 @@ func compilePolicy(t *testing.T, rules []policy.Rule) *policy.Program {
 	return program
 }
 
+func identity(ip, uri, userAgent string) client.Identity {
+	return client.Identity{
+		IP:        netip.MustParseAddr(ip),
+		URI:       uri,
+		UserAgent: userAgent,
+	}
+}
+
+func int64Ptr(v int64) *int64 { return &v }
+
 func TestServiceAllowsNilAndEmpty(t *testing.T) {
 	var nilService *Service
-	if got := nilService.Decide(netip.MustParseAddr("203.0.113.5"), "/x", "agent"); !got.Allowed || got.BandwidthLimit != 0 {
+	if got := nilService.Decide(identity("203.0.113.5", "/x", "agent")); !got.Allowed || got.BandwidthLimit != 0 {
 		t.Fatalf("nil Service Decide() = %+v, want allow", got)
 	}
 	service := New(staticReader{ruleset: acl.NewRuleset(nil, nil, 0)}, nil)
-	if got := service.Decide(netip.MustParseAddr("203.0.113.5"), "/x", "agent"); !got.Allowed || got.BandwidthLimit != 0 {
+	if got := service.Decide(identity("203.0.113.5", "/x", "agent")); !got.Allowed || got.BandwidthLimit != 0 {
 		t.Fatalf("no-policy Decide() = %+v, want allow", got)
 	}
 }
@@ -41,10 +52,10 @@ func TestServiceDenyRulesWinOverDSL(t *testing.T) {
 	program := compilePolicy(t, []policy.Rule{{
 		Name:   "allow-bandwidth",
 		Filter: `uri prefix "/"`,
-		Allow:  &policy.AllowAction{Bandwidth: 999},
+		Allow:  &policy.AllowAction{Bandwidth: int64Ptr(999)},
 	}})
 	service := New(staticReader{ruleset: ruleset}, program)
-	got := service.Decide(netip.MustParseAddr("203.0.113.5"), "/media/x", "agent")
+	got := service.Decide(identity("203.0.113.5", "/media/x", "agent"))
 	if got.Allowed || got.RejectReason != "cidr-deny" || got.BandwidthLimit != 0 {
 		t.Fatalf("Decide() = %+v, want deny cidr-deny without bandwidth", got)
 	}
@@ -60,7 +71,7 @@ func TestServiceWhitelistSkipsDSL(t *testing.T) {
 		Deny:   &policy.DenyAction{Reason: "dsl-deny"},
 	}})
 	service := New(staticReader{ruleset: ruleset}, program)
-	got := service.Decide(netip.MustParseAddr("10.1.2.3"), "/anything", "agent")
+	got := service.Decide(identity("10.1.2.3", "/anything", "agent"))
 	if !got.Allowed || got.BandwidthLimit != 0 || got.RejectReason != "" {
 		t.Fatalf("Decide() = %+v, want whitelisted allow skipping DSL", got)
 	}
@@ -77,7 +88,7 @@ func TestServiceRunsDSLOnlyOnNoMatch(t *testing.T) {
 		{
 			Name:   "throttle-media",
 			Filter: `uri prefix "/media/"`,
-			Allow:  &policy.AllowAction{Bandwidth: 102400},
+			Allow:  &policy.AllowAction{Bandwidth: int64Ptr(102400)},
 		},
 	})
 	service := New(staticReader{ruleset: ruleset}, program)
@@ -94,7 +105,7 @@ func TestServiceRunsDSLOnlyOnNoMatch(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := service.Decide(netip.MustParseAddr("198.51.100.1"), tt.uri, "agent")
+			got := service.Decide(identity("198.51.100.1", tt.uri, "agent"))
 			if got.Allowed != tt.wantAllow || got.BandwidthLimit != tt.wantBW || got.RejectReason != tt.wantReason {
 				t.Fatalf("Decide() = %+v, want allowed=%v bandwidth=%d reason=%q",
 					got, tt.wantAllow, tt.wantBW, tt.wantReason)
@@ -112,12 +123,25 @@ func TestServicePassesRequestFieldsToDSL(t *testing.T) {
 		},
 	})
 	service := New(staticReader{}, program)
-	got := service.Decide(netip.MustParseAddr("203.0.113.9"), "/x/y", "some-bot")
+	got := service.Decide(identity("203.0.113.9", "/x/y", "some-bot"))
 	if got.Allowed || got.RejectReason != "all-three-match" {
 		t.Fatalf("Decide() = %+v, want deny all-three-match", got)
 	}
-	got = service.Decide(netip.MustParseAddr("203.0.113.9"), "/x/y", "human")
+	got = service.Decide(identity("203.0.113.9", "/x/y", "human"))
 	if !got.Allowed {
 		t.Fatalf("Decide() = %+v, want allow", got)
+	}
+}
+
+func TestServiceInvalidIPAllowsBeforeDSL(t *testing.T) {
+	program := compilePolicy(t, []policy.Rule{{
+		Name:   "deny-uri",
+		Filter: `uri prefix "/"`,
+		Deny:   &policy.DenyAction{Reason: "dsl-deny"},
+	}})
+	service := New(staticReader{ruleset: acl.NewRuleset(nil, nil, 0)}, program)
+	got := service.Decide(client.Identity{URI: "/anything", UserAgent: "agent"})
+	if !got.Allowed || got.BandwidthLimit != 0 || got.RejectReason != "" {
+		t.Fatalf("Decide() = %+v, want invalid-identity allow skipping DSL", got)
 	}
 }

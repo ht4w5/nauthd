@@ -5,10 +5,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ht4w5/nauthd/internal/domain/client"
 	"github.com/ht4w5/nauthd/internal/domain/policy"
 )
 
-func mustCompile(t *testing.T, rules []policy.Rule, reasonRegex string) *policy.Program {
+func mustCompile(t *testing.T, rules []policy.Rule, reasonRegex string) *policy.Compiled {
 	t.Helper()
 	program, err := policy.Compile(rules, reasonRegex)
 	if err != nil {
@@ -17,15 +18,21 @@ func mustCompile(t *testing.T, rules []policy.Rule, reasonRegex string) *policy.
 	return program
 }
 
-func allowRule(name, filter string, bandwidth int64) policy.Rule {
+func int64Ptr(v int64) *int64 { return &v }
+
+func allowPolicyRule(name, filter string, bandwidth int64) policy.Rule {
+	var limit *int64
+	if bandwidth != 0 {
+		limit = int64Ptr(bandwidth)
+	}
 	return policy.Rule{
 		Name:   name,
 		Filter: filter,
-		Allow:  &policy.AllowAction{Bandwidth: bandwidth},
+		Allow:  &policy.AllowAction{Bandwidth: limit},
 	}
 }
 
-func denyRule(name, filter, reason string) policy.Rule {
+func denyPolicyRule(name, filter, reason string) policy.Rule {
 	return policy.Rule{
 		Name:   name,
 		Filter: filter,
@@ -33,7 +40,7 @@ func denyRule(name, filter, reason string) policy.Rule {
 	}
 }
 
-func gotoRule(name, filter, target string) policy.Rule {
+func gotoPolicyRule(name, filter, target string) policy.Rule {
 	return policy.Rule{
 		Name:   name,
 		Filter: filter,
@@ -45,122 +52,122 @@ func TestFilterPredicates(t *testing.T) {
 	tests := []struct {
 		name      string
 		filter    string
-		req       policy.Request
+		req       client.Identity
 		wantAllow bool
 	}{
 		{
 			name:      "src ipv4 match",
 			filter:    "src 203.0.113.0/24",
-			req:       policy.Request{IP: netip.MustParseAddr("203.0.113.7")},
+			req:       client.Identity{IP: netip.MustParseAddr("203.0.113.7")},
 			wantAllow: false,
 		},
 		{
 			name:      "src ipv4 miss",
 			filter:    "src 203.0.113.0/24",
-			req:       policy.Request{IP: netip.MustParseAddr("198.51.100.7")},
+			req:       client.Identity{IP: netip.MustParseAddr("198.51.100.7")},
 			wantAllow: true,
 		},
 		{
 			name:      "src ipv6 match",
 			filter:    "src 2001:db8::/32",
-			req:       policy.Request{IP: netip.MustParseAddr("2001:db8:1::5")},
+			req:       client.Identity{IP: netip.MustParseAddr("2001:db8:1::5")},
 			wantAllow: false,
 		},
 		{
 			name:      "src ipv6 miss",
 			filter:    "src 2001:db8::/32",
-			req:       policy.Request{IP: netip.MustParseAddr("2001:db9::5")},
+			req:       client.Identity{IP: netip.MustParseAddr("2001:db9::5")},
 			wantAllow: true,
 		},
 		{
 			name:      "src ipv4-mapped matches ipv4 prefix",
 			filter:    "src 203.0.113.0/24",
-			req:       policy.Request{IP: netip.MustParseAddr("::ffff:203.0.113.5")},
+			req:       client.Identity{IP: netip.MustParseAddr("::ffff:203.0.113.5")},
 			wantAllow: false,
 		},
 		{
 			name:      "src invalid ip does not match",
 			filter:    "src 203.0.113.0/24",
-			req:       policy.Request{},
+			req:       client.Identity{},
 			wantAllow: true,
 		},
 		{
 			name:      "uri prefix match",
 			filter:    `uri prefix "/admin"`,
-			req:       policy.Request{URI: "/admin/users"},
+			req:       client.Identity{URI: "/admin/users"},
 			wantAllow: false,
 		},
 		{
 			name:      "uri suffix match",
 			filter:    `uri suffix ".php"`,
-			req:       policy.Request{URI: "/index.php"},
+			req:       client.Identity{URI: "/index.php"},
 			wantAllow: false,
 		},
 		{
 			name:      "uri keyword match",
 			filter:    `uri keyword "/secret/"`,
-			req:       policy.Request{URI: "/a/secret/b"},
+			req:       client.Identity{URI: "/a/secret/b"},
 			wantAllow: false,
 		},
 		{
 			name:      "uri regex unanchored",
 			filter:    `uri regex "admin[0-9]+"`,
-			req:       policy.Request{URI: "/x/admin42/y"},
+			req:       client.Identity{URI: "/x/admin42/y"},
 			wantAllow: false,
 		},
 		{
 			name:      "uri ops are case-sensitive",
 			filter:    `uri prefix "/Admin"`,
-			req:       policy.Request{URI: "/admin"},
+			req:       client.Identity{URI: "/admin"},
 			wantAllow: true,
 		},
 		{
 			name:      "agent prefix match",
 			filter:    `agent prefix "BadBot/"`,
-			req:       policy.Request{Agent: "BadBot/1.0"},
+			req:       client.Identity{UserAgent: "BadBot/1.0"},
 			wantAllow: false,
 		},
 		{
 			name:      "agent suffix match",
 			filter:    `agent suffix "Crawler"`,
-			req:       policy.Request{Agent: "ExampleCrawler"},
+			req:       client.Identity{UserAgent: "ExampleCrawler"},
 			wantAllow: false,
 		},
 		{
 			name:      "agent keyword match",
 			filter:    `agent keyword "bot"`,
-			req:       policy.Request{Agent: "some-bot-agent"},
+			req:       client.Identity{UserAgent: "some-bot-agent"},
 			wantAllow: false,
 		},
 		{
 			name:      "agent regex match",
 			filter:    `agent regex "^BadBot/[0-9]+$"`,
-			req:       policy.Request{Agent: "BadBot/12"},
+			req:       client.Identity{UserAgent: "BadBot/12"},
 			wantAllow: false,
 		},
 		{
 			name:      "agent ops are case-sensitive",
 			filter:    `agent keyword "BOT"`,
-			req:       policy.Request{Agent: "bot"},
+			req:       client.Identity{UserAgent: "bot"},
 			wantAllow: true,
 		},
 		{
 			name:      "empty uri does not match prefix",
 			filter:    `uri prefix "/"`,
-			req:       policy.Request{},
+			req:       client.Identity{},
 			wantAllow: true,
 		},
 		{
 			name:      "anchored regex match",
 			filter:    `uri regex "^/a$"`,
-			req:       policy.Request{URI: "/a"},
+			req:       client.Identity{URI: "/a"},
 			wantAllow: false,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			program := mustCompile(t, []policy.Rule{
-				denyRule("r", tt.filter, "matched"),
+				denyPolicyRule("r", tt.filter, "matched"),
 			}, "")
 			got := program.Evaluate(tt.req)
 			if got.Allowed != tt.wantAllow {
@@ -173,7 +180,7 @@ func TestFilterPredicates(t *testing.T) {
 func TestBooleanOperatorPrecedenceAndParentheses(t *testing.T) {
 	// and binds tighter than or: (uri prefix "/a") or (uri prefix "/b" and uri suffix ".js")
 	filter := `uri prefix "/a" or uri prefix "/b" and uri suffix ".js"`
-	program := mustCompile(t, []policy.Rule{denyRule("r", filter, "matched")}, "")
+	program := mustCompile(t, []policy.Rule{denyPolicyRule("r", filter, "matched")}, "")
 	tests := []struct {
 		uri       string
 		wantAllow bool
@@ -184,14 +191,14 @@ func TestBooleanOperatorPrecedenceAndParentheses(t *testing.T) {
 		{uri: "/c/file.js", wantAllow: true},
 	}
 	for _, tt := range tests {
-		if got := program.Evaluate(policy.Request{URI: tt.uri}); got.Allowed != tt.wantAllow {
+		if got := program.Evaluate(client.Identity{URI: tt.uri}); got.Allowed != tt.wantAllow {
 			t.Errorf("URI %q: allowed = %v, want %v", tt.uri, got.Allowed, tt.wantAllow)
 		}
 	}
 
 	// Parentheses override: (prefix /a or prefix /b) and suffix .js
 	filter = `(uri prefix "/a" or uri prefix "/b") and uri suffix ".js"`
-	program = mustCompile(t, []policy.Rule{denyRule("r", filter, "matched")}, "")
+	program = mustCompile(t, []policy.Rule{denyPolicyRule("r", filter, "matched")}, "")
 	for _, tt := range []struct {
 		uri       string
 		wantAllow bool
@@ -201,14 +208,14 @@ func TestBooleanOperatorPrecedenceAndParentheses(t *testing.T) {
 		{uri: "/b/file.js", wantAllow: false},
 		{uri: "/c/file.js", wantAllow: true},
 	} {
-		if got := program.Evaluate(policy.Request{URI: tt.uri}); got.Allowed != tt.wantAllow {
+		if got := program.Evaluate(client.Identity{URI: tt.uri}); got.Allowed != tt.wantAllow {
 			t.Errorf("URI %q: allowed = %v, want %v", tt.uri, got.Allowed, tt.wantAllow)
 		}
 	}
 
 	// not binds tighter than and.
 	filter = `not uri prefix "/a" and uri suffix ".js"`
-	program = mustCompile(t, []policy.Rule{denyRule("r", filter, "matched")}, "")
+	program = mustCompile(t, []policy.Rule{denyPolicyRule("r", filter, "matched")}, "")
 	for _, tt := range []struct {
 		uri       string
 		wantAllow bool
@@ -217,7 +224,7 @@ func TestBooleanOperatorPrecedenceAndParentheses(t *testing.T) {
 		{uri: "/a/file.js", wantAllow: true},
 		{uri: "/b/file.txt", wantAllow: true},
 	} {
-		if got := program.Evaluate(policy.Request{URI: tt.uri}); got.Allowed != tt.wantAllow {
+		if got := program.Evaluate(client.Identity{URI: tt.uri}); got.Allowed != tt.wantAllow {
 			t.Errorf("URI %q: allowed = %v, want %v", tt.uri, got.Allowed, tt.wantAllow)
 		}
 	}
@@ -275,8 +282,8 @@ func TestQuotedStringEscapes(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			program := mustCompile(t, []policy.Rule{denyRule("r", tt.filter, "matched")}, "")
-			got := program.Evaluate(policy.Request{URI: tt.uri})
+			program := mustCompile(t, []policy.Rule{denyPolicyRule("r", tt.filter, "matched")}, "")
+			got := program.Evaluate(client.Identity{URI: tt.uri})
 			matched := !got.Allowed
 			if matched != tt.match {
 				t.Fatalf("filter %q on %q matched = %v, want %v", tt.filter, tt.uri, matched, tt.match)
@@ -287,10 +294,10 @@ func TestQuotedStringEscapes(t *testing.T) {
 
 func TestRuleOrderingActionsAndDefaultAllow(t *testing.T) {
 	program := mustCompile(t, []policy.Rule{
-		denyRule("first-deny", `uri prefix "/deny"`, "first"),
-		allowRule("allow-limited", `uri prefix "/media/"`, 102400),
-		allowRule("allow-unlimited", `uri prefix "/"`, 0),
-		denyRule("never", `uri prefix "/"`, "never"),
+		denyPolicyRule("first-deny", `uri prefix "/deny"`, "first"),
+		allowPolicyRule("allow-limited", `uri prefix "/media/"`, 102400),
+		allowPolicyRule("allow-unlimited", `uri prefix "/"`, 0),
+		denyPolicyRule("never", `uri prefix "/"`, "never"),
 	}, "")
 	tests := []struct {
 		name       string
@@ -306,9 +313,9 @@ func TestRuleOrderingActionsAndDefaultAllow(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := program.Evaluate(policy.Request{URI: tt.uri})
-			if got.Allowed != tt.wantAllow || got.Bandwidth != tt.wantBW || got.RejectReason != tt.wantReason {
-				t.Fatalf("Evaluate() = %+v, want allowed=%v bandwidth=%d reason=%q",
+			got := program.Evaluate(client.Identity{URI: tt.uri})
+			if got.Allowed != tt.wantAllow || got.BandwidthLimit != tt.wantBW || got.RejectReason != tt.wantReason {
+				t.Fatalf("Evaluate() = %+v, want allowed=%v bandwidthLimit=%d reason=%q",
 					got, tt.wantAllow, tt.wantBW, tt.wantReason)
 			}
 		})
@@ -316,30 +323,30 @@ func TestRuleOrderingActionsAndDefaultAllow(t *testing.T) {
 
 	// Filter false advances to next rule; falling off end allows.
 	program = mustCompile(t, []policy.Rule{
-		denyRule("a", `uri prefix "/a"`, "a"),
-		denyRule("b", `uri prefix "/b"`, "b"),
+		denyPolicyRule("a", `uri prefix "/a"`, "a"),
+		denyPolicyRule("b", `uri prefix "/b"`, "b"),
 	}, "")
-	if got := program.Evaluate(policy.Request{URI: "/c"}); !got.Allowed {
+	if got := program.Evaluate(client.Identity{URI: "/c"}); !got.Allowed {
 		t.Fatalf("fall-off-end = %+v, want default allow", got)
 	}
 
 	// Empty policy and nil program allow.
-	if got := mustCompile(t, nil, "").Evaluate(policy.Request{}); !got.Allowed {
+	if got := mustCompile(t, nil, "").Evaluate(client.Identity{}); !got.Allowed {
 		t.Fatalf("empty policy = %+v, want allow", got)
 	}
-	var nilProgram *policy.Program
-	if got := nilProgram.Evaluate(policy.Request{}); !got.Allowed {
+	var nilProgram *policy.Compiled
+	if got := nilProgram.Evaluate(client.Identity{}); !got.Allowed {
 		t.Fatalf("nil policy = %+v, want allow", got)
 	}
 }
 
 func TestGotoEvaluatesTargetFilterAndFallsThrough(t *testing.T) {
 	program := mustCompile(t, []policy.Rule{
-		gotoRule("start", `uri prefix "/go"`, "target"),
-		denyRule("skipped-on-goto", `uri prefix "/"`, "skipped"),
-		denyRule("target", `uri suffix "/deny"`, "target-deny"),
-		allowRule("after-target", `uri suffix "/allow"`, 2048),
-		denyRule("fallback", `uri prefix "/"`, "fallback-deny"),
+		gotoPolicyRule("start", `uri prefix "/go"`, "target"),
+		denyPolicyRule("skipped-on-goto", `uri prefix "/"`, "skipped"),
+		denyPolicyRule("target", `uri suffix "/deny"`, "target-deny"),
+		allowPolicyRule("after-target", `uri suffix "/allow"`, 2048),
+		denyPolicyRule("fallback", `uri prefix "/"`, "fallback-deny"),
 	}, "")
 	tests := []struct {
 		name       string
@@ -355,9 +362,9 @@ func TestGotoEvaluatesTargetFilterAndFallsThrough(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := program.Evaluate(policy.Request{URI: tt.uri})
-			if got.Allowed != tt.wantAllow || got.Bandwidth != tt.wantBW || got.RejectReason != tt.wantReason {
-				t.Fatalf("Evaluate() = %+v, want allowed=%v bandwidth=%d reason=%q",
+			got := program.Evaluate(client.Identity{URI: tt.uri})
+			if got.Allowed != tt.wantAllow || got.BandwidthLimit != tt.wantBW || got.RejectReason != tt.wantReason {
+				t.Fatalf("Evaluate() = %+v, want allowed=%v bandwidthLimit=%d reason=%q",
 					got, tt.wantAllow, tt.wantBW, tt.wantReason)
 			}
 		})
@@ -365,12 +372,12 @@ func TestGotoEvaluatesTargetFilterAndFallsThrough(t *testing.T) {
 
 	// Multi-hop goto chain.
 	program = mustCompile(t, []policy.Rule{
-		gotoRule("one", `uri prefix "/x"`, "two"),
-		denyRule("intermediate", `uri prefix "/"`, "intermediate"),
-		gotoRule("two", `uri prefix "/x"`, "three"),
-		denyRule("three", `uri prefix "/x"`, "chain-deny"),
+		gotoPolicyRule("one", `uri prefix "/x"`, "two"),
+		denyPolicyRule("intermediate", `uri prefix "/"`, "intermediate"),
+		gotoPolicyRule("two", `uri prefix "/x"`, "three"),
+		denyPolicyRule("three", `uri prefix "/x"`, "chain-deny"),
 	}, "")
-	if got := program.Evaluate(policy.Request{URI: "/x"}); got.Allowed || got.RejectReason != "chain-deny" {
+	if got := program.Evaluate(client.Identity{URI: "/x"}); got.Allowed || got.RejectReason != "chain-deny" {
 		t.Fatalf("multi-hop goto = %+v, want deny chain-deny", got)
 	}
 }
@@ -394,7 +401,7 @@ func TestCompileErrors(t *testing.T) {
 		{
 			name:    "duplicate name",
 			rules:   []policy.Rule{validAllow, validAllow},
-			wantErr: "duplicate rule name",
+			wantErr: "duplicate Policy rule name",
 		},
 		{
 			name:    "no action",
@@ -416,9 +423,9 @@ func TestCompileErrors(t *testing.T) {
 			rules: []policy.Rule{{
 				Name:   "a",
 				Filter: `uri prefix "/"`,
-				Allow:  &policy.AllowAction{Bandwidth: -1},
+				Allow:  &policy.AllowAction{Bandwidth: int64Ptr(-1)},
 			}},
-			wantErr: "bandwidth must not be negative",
+			wantErr: "allow.bandwidth must be positive",
 		},
 		{
 			name: "invalid deny reason empty",
@@ -491,6 +498,23 @@ func TestCompileErrors(t *testing.T) {
 			wantErr: "goto cycle",
 		},
 		{
+			name: "goto fallthrough cycle",
+			rules: []policy.Rule{
+				denyPolicyRule("a", `uri prefix "/never"`, "a-deny"),
+				gotoPolicyRule("b", `uri prefix "/x"`, "a"),
+				denyPolicyRule("c", `uri prefix "/x"`, "c-deny"),
+			},
+			wantErr: "goto cycle",
+		},
+		{
+			name: "goto backward target rejected",
+			rules: []policy.Rule{
+				denyPolicyRule("a", `uri prefix "/never"`, "a-deny"),
+				gotoPolicyRule("b", `uri prefix "/x"`, "a"),
+			},
+			wantErr: "goto cycle",
+		},
+		{
 			name:    "empty filter",
 			rules:   []policy.Rule{{Name: "a", Filter: "  ", Allow: &policy.AllowAction{}}},
 			wantErr: "filter must not be empty",
@@ -521,9 +545,9 @@ func TestCompileErrors(t *testing.T) {
 			wantErr: "invalid CIDR",
 		},
 		{
-			name:    "cidr as quoted string still accepted",
+			name:    "cidr must not be quoted",
 			rules:   []policy.Rule{{Name: "a", Filter: `src "203.0.113.0/24"`, Allow: &policy.AllowAction{}}},
-			wantErr: "",
+			wantErr: "expected CIDR",
 		},
 		{
 			name:    "invalid regex",
@@ -577,9 +601,9 @@ func TestCompileErrors(t *testing.T) {
 
 func TestPolicyReasonRegexAcceptsMatchingDenyReason(t *testing.T) {
 	program := mustCompile(t, []policy.Rule{
-		denyRule("d", `uri prefix "/deny"`, "dsl-blocked"),
+		denyPolicyRule("d", `uri prefix "/deny"`, "dsl-blocked"),
 	}, `^dsl-[a-z0-9-]+$`)
-	got := program.Evaluate(policy.Request{URI: "/deny"})
+	got := program.Evaluate(client.Identity{URI: "/deny"})
 	if got.Allowed || got.RejectReason != "dsl-blocked" {
 		t.Fatalf("Evaluate() = %+v, want deny dsl-blocked", got)
 	}

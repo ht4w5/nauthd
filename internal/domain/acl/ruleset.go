@@ -98,34 +98,34 @@ func (r *Ruleset) MaxRejectReasonBytes() int {
 	return r.maxBytes
 }
 
-// Evaluation classifies how a Client identity matched a Ruleset.
-type Evaluation struct {
+// RulesetMatch classifies how a Client identity matched a Ruleset.
+type RulesetMatch struct {
 	Decision    Decision
 	Whitelisted bool
 }
 
 // Evaluate matches ip and userAgent against the Ruleset and reports whether
-// the Whitelist matched separately from a no-rule-match allow.
-func (r *Ruleset) Evaluate(ip netip.Addr, userAgent string) Evaluation {
+// the Whitelist matched separately from a no-Rule-match allow.
+func (r *Ruleset) Evaluate(ip netip.Addr, userAgent string) RulesetMatch {
 	if r == nil || !ip.IsValid() {
-		return Evaluation{Decision: Allow()}
+		return RulesetMatch{Decision: Allow()}
 	}
 	ip = ip.Unmap()
 	if r.whitelist.matches(ip) {
-		return Evaluation{Decision: Allow(), Whitelisted: true}
+		return RulesetMatch{Decision: Allow(), Whitelisted: true}
 	}
 	ipReasons, ipMatched := r.denyIP.lookup(ip)
 	uaReasons, uaMatched := r.denyUA.lookup(userAgent)
 	switch {
 	case len(ipReasons) == 0 && len(uaReasons) == 0:
-		return Evaluation{Decision: Allow()}
+		return RulesetMatch{Decision: Allow()}
 	case len(uaReasons) == 0:
-		return Evaluation{Decision: Deny(ipMatched)}
+		return RulesetMatch{Decision: Deny(ipMatched)}
 	case len(ipReasons) == 0:
-		return Evaluation{Decision: Deny(uaMatched)}
+		return RulesetMatch{Decision: Deny(uaMatched)}
 	default:
 		merged := MergeSortedReasons(ipReasons, uaReasons)
-		return Evaluation{Decision: Deny(JoinSortedReasons(merged, r.maxBytes))}
+		return RulesetMatch{Decision: Deny(JoinSortedReasons(merged, r.maxBytes))}
 	}
 }
 

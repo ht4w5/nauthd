@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ht4w5/nauthd/internal/domain/acl"
+	"github.com/ht4w5/nauthd/internal/domain/client"
 )
 
 const (
@@ -20,7 +21,7 @@ const (
 )
 
 type Authorizer interface {
-	Decide(ip netip.Addr, uri, userAgent string) acl.Decision
+	Decide(identity client.Identity) acl.Decision
 }
 
 type AuthOutcome string
@@ -106,9 +107,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	userAgent := r.Header.Get(UserAgentHeader)
-	uri := r.Header.Get(URIHeader)
-	decision := h.authorizer.Decide(ip, uri, userAgent)
+	identity := client.Identity{
+		IP:        ip,
+		URI:       r.Header.Get(URIHeader),
+		UserAgent: r.Header.Get(UserAgentHeader),
+	}
+	decision := h.authorizer.Decide(identity)
 	if decision.Allowed {
 		if decision.BandwidthLimit > 0 {
 			w.Header().Set(BandwidthLimitHeader, strconv.FormatInt(decision.BandwidthLimit, 10))

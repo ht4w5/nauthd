@@ -230,6 +230,11 @@ policy_checks() {
         echo "FAIL (${pass}): policy allow with bandwidth expected 200 + backend body, got $out" >&2
         exit 1
     fi
+    if ! grep -q 'GET /limited/ HTTP/1.1" 200 reason="" bandwidth="1024"' "$TMP/prefix/access.log"; then
+        echo "FAIL (${pass}): access log missing captured bandwidth header" >&2
+        cat "$TMP/prefix/access.log" >&2
+        exit 1
+    fi
 }
 
 wait_port "$NGINX_HTTP_PORT"

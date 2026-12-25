@@ -29,7 +29,7 @@ type Config struct {
 	Sources   []SourceConfig  `yaml:"sources"`
 	Policy    PolicyConfig    `yaml:"policy"`
 
-	compiledPolicy *policy.Program
+	compiledPolicy *policy.Compiled
 }
 
 type AdminConfig struct {
@@ -166,6 +166,8 @@ func Decode(r io.Reader) (*Config, error) {
 	return &cfg, nil
 }
 
+// Validate validates all configuration sections and compiles the Policy DSL into
+// CompiledPolicy.
 func (c *Config) Validate() error {
 	if strings.TrimSpace(c.Server.Listen) == "" {
 		return fmt.Errorf("server.listen must not be empty")
@@ -240,20 +242,13 @@ func (c *Config) Validate() error {
 
 func (c *Config) validatePolicy() error {
 	rules := make([]policy.Rule, 0, len(c.Policy.Rules))
-	for i, raw := range c.Policy.Rules {
-		if raw.Allow != nil && raw.Allow.Bandwidth != nil && *raw.Allow.Bandwidth <= 0 {
-			return fmt.Errorf("policy.rules[%d] %q: allow.bandwidth must be positive", i, raw.Name)
-		}
+	for _, raw := range c.Policy.Rules {
 		rule := policy.Rule{
 			Name:   raw.Name,
 			Filter: raw.Filter,
 		}
 		if raw.Allow != nil {
-			var bandwidth int64
-			if raw.Allow.Bandwidth != nil {
-				bandwidth = *raw.Allow.Bandwidth
-			}
-			rule.Allow = &policy.AllowAction{Bandwidth: bandwidth}
+			rule.Allow = &policy.AllowAction{Bandwidth: raw.Allow.Bandwidth}
 		}
 		if raw.Deny != nil {
 			rule.Deny = &policy.DenyAction{Reason: raw.Deny.Reason}
@@ -271,9 +266,9 @@ func (c *Config) validatePolicy() error {
 	return nil
 }
 
-// CompiledPolicy returns the compiled inline DSL policy, or nil when the
-// policy has not been validated.
-func (c *Config) CompiledPolicy() *policy.Program {
+// CompiledPolicy returns the compiled inline DSL policy. It is populated by
+// Validate (and therefore Decode/Load) and is nil before validation.
+func (c *Config) CompiledPolicy() *policy.Compiled {
 	if c == nil {
 		return nil
 	}

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/ht4w5/nauthd/internal/domain/acl"
+	"github.com/ht4w5/nauthd/internal/domain/client"
 )
 
 type tokenKind uint8
@@ -52,73 +53,13 @@ func lexFilter(input string) ([]token, error) {
 		case ')':
 			tokens = append(tokens, token{kind: tokenRParen, text: ")", pos: i})
 			i++
-		case '\'':
-			start := i
-			i++
-			var b strings.Builder
-			closed := false
-			for i < len(input) {
-				if input[i] == '\'' {
-					if i+1 < len(input) && input[i+1] == '\'' {
-						b.WriteByte('\'')
-						i += 2
-						continue
-					}
-					i++
-					closed = true
-					break
-				}
-				b.WriteByte(input[i])
-				i++
+		case '\'', '"':
+			tok, next, err := lexQuoted(input, i)
+			if err != nil {
+				return nil, err
 			}
-			if !closed {
-				return nil, fmt.Errorf("unterminated single-quoted string at byte %d", start)
-			}
-			tokens = append(tokens, token{kind: tokenString, text: b.String(), pos: start})
-		case '"':
-			start := i
-			i++
-			var b strings.Builder
-			closed := false
-			for i < len(input) {
-				ch := input[i]
-				if ch == '"' {
-					i++
-					closed = true
-					break
-				}
-				if ch == '\\' {
-					i++
-					if i >= len(input) {
-						return nil, fmt.Errorf("unterminated escape in double-quoted string at byte %d", start)
-					}
-					switch input[i] {
-					case '"':
-						b.WriteByte('"')
-					case '\\':
-						b.WriteByte('\\')
-					case 'n':
-						b.WriteByte('\n')
-					case 't':
-						b.WriteByte('\t')
-					case 'r':
-						b.WriteByte('\r')
-					default:
-						return nil, fmt.Errorf(
-							"invalid escape \\%c in double-quoted string at byte %d",
-							input[i], i-1,
-						)
-					}
-					i++
-					continue
-				}
-				b.WriteByte(ch)
-				i++
-			}
-			if !closed {
-				return nil, fmt.Errorf("unterminated double-quoted string at byte %d", start)
-			}
-			tokens = append(tokens, token{kind: tokenString, text: b.String(), pos: start})
+			tokens = append(tokens, tok)
+			i = next
 		default:
 			start := i
 			for i < len(input) {
@@ -139,29 +80,79 @@ func lexFilter(input string) ([]token, error) {
 	return tokens, nil
 }
 
+func lexQuoted(input string, start int) (token, int, error) {
+	quote := input[start]
+	i := start + 1
+	var b strings.Builder
+	for i < len(input) {
+		ch := input[i]
+		if ch == quote {
+			if quote == '\'' && i+1 < len(input) && input[i+1] == '\'' {
+				b.WriteByte('\'')
+				i += 2
+				continue
+			}
+			i++
+			return token{kind: tokenString, text: b.String(), pos: start}, i, nil
+		}
+		if quote == '"' && ch == '\\' {
+			i++
+			if i >= len(input) {
+				return token{}, 0, fmt.Errorf("unterminated escape in double-quoted string at byte %d", start)
+			}
+			switch input[i] {
+			case '"':
+				b.WriteByte('"')
+			case '\\':
+				b.WriteByte('\\')
+			case 'n':
+				b.WriteByte('\n')
+			case 't':
+				b.WriteByte('\t')
+			case 'r':
+				b.WriteByte('\r')
+			default:
+				return token{}, 0, fmt.Errorf(
+					"invalid escape \\%c in double-quoted string at byte %d",
+					input[i], i-1,
+				)
+			}
+			i++
+			continue
+		}
+		b.WriteByte(ch)
+		i++
+	}
+	style := "single"
+	if quote == '"' {
+		style = "double"
+	}
+	return token{}, 0, fmt.Errorf("unterminated %s-quoted string at byte %d", style, start)
+}
+
 type expr interface {
-	eval(Request) bool
+	eval(client.Identity) bool
 }
 
 type orExpr struct{ left, right expr }
 
-func (e orExpr) eval(req Request) bool { return e.left.eval(req) || e.right.eval(req) }
+func (e orExpr) eval(id client.Identity) bool { return e.left.eval(id) || e.right.eval(id) }
 
 type andExpr struct{ left, right expr }
 
-func (e andExpr) eval(req Request) bool { return e.left.eval(req) && e.right.eval(req) }
+func (e andExpr) eval(id client.Identity) bool { return e.left.eval(id) && e.right.eval(id) }
 
 type notExpr struct{ child expr }
 
-func (e notExpr) eval(req Request) bool { return !e.child.eval(req) }
+func (e notExpr) eval(id client.Identity) bool { return !e.child.eval(id) }
 
 type ipExpr struct{ prefix netip.Prefix }
 
-func (e ipExpr) eval(req Request) bool {
-	if !req.IP.IsValid() {
+func (e ipExpr) eval(id client.Identity) bool {
+	if !id.IP.IsValid() {
 		return false
 	}
-	return e.prefix.Contains(req.IP.Unmap())
+	return e.prefix.Contains(id.IP.Unmap())
 }
 
 type stringField uint8
@@ -187,10 +178,10 @@ type stringExpr struct {
 	re      *regexp.Regexp
 }
 
-func (e stringExpr) eval(req Request) bool {
-	value := req.Agent
+func (e stringExpr) eval(id client.Identity) bool {
+	value := id.UserAgent
 	if e.field == fieldURI {
-		value = req.URI
+		value = id.URI
 	}
 	switch e.op {
 	case opPrefix:
@@ -314,7 +305,7 @@ func (p *filterParser) parsePrimary() (expr, error) {
 
 func (p *filterParser) parseSrcPredicate(pos int) (expr, error) {
 	tok := p.next()
-	if tok.kind != tokenWord && tok.kind != tokenString {
+	if tok.kind != tokenWord {
 		return nil, fmt.Errorf("expected CIDR after src at byte %d, got %s", pos, tok.describe())
 	}
 	prefix, err := acl.ParsePrefix(tok.text)

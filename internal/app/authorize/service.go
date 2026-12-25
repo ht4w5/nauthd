@@ -3,9 +3,8 @@
 package authorize
 
 import (
-	"net/netip"
-
 	"github.com/ht4w5/nauthd/internal/domain/acl"
+	"github.com/ht4w5/nauthd/internal/domain/client"
 	"github.com/ht4w5/nauthd/internal/domain/policy"
 )
 
@@ -16,31 +15,27 @@ type RulesetReader interface {
 
 type Service struct {
 	reader RulesetReader
-	policy *policy.Program
+	policy *policy.Compiled
 }
 
-func New(reader RulesetReader, program *policy.Program) *Service {
-	return &Service{reader: reader, policy: program}
+func New(reader RulesetReader, compiled *policy.Compiled) *Service {
+	return &Service{reader: reader, policy: compiled}
 }
 
-func (s *Service) Decide(ip netip.Addr, uri, userAgent string) acl.Decision {
-	if s == nil {
+func (s *Service) Decide(identity client.Identity) acl.Decision {
+	if s == nil || !identity.IP.IsValid() {
 		return acl.Allow()
 	}
 	if s.reader != nil {
 		if ruleset := s.reader.Load(); ruleset != nil {
-			evaluation := ruleset.Evaluate(ip, userAgent)
-			if evaluation.Whitelisted || !evaluation.Decision.Allowed {
-				return evaluation.Decision
+			match := ruleset.Evaluate(identity.IP, identity.UserAgent)
+			if match.Whitelisted || !match.Decision.Allowed {
+				return match.Decision
 			}
 		}
 	}
 	if s.policy == nil {
 		return acl.Allow()
 	}
-	result := s.policy.Evaluate(policy.Request{IP: ip, URI: uri, Agent: userAgent})
-	if !result.Allowed {
-		return acl.Deny(result.RejectReason)
-	}
-	return acl.AllowWithBandwidth(result.Bandwidth)
+	return s.policy.Evaluate(identity)
 }

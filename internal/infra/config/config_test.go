@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ht4w5/nauthd/internal/domain/policy"
+	"github.com/ht4w5/nauthd/internal/domain/client"
 	"github.com/ht4w5/nauthd/internal/identity"
 )
 
@@ -961,7 +961,7 @@ func TestDecodePolicyAbsentAndEmptyAllowByDefault(t *testing.T) {
 	if cfg.CompiledPolicy() == nil {
 		t.Fatal("CompiledPolicy() = nil, want compiled empty policy")
 	}
-	if got := cfg.CompiledPolicy().Evaluate(policy.Request{URI: "/anything"}); !got.Allowed {
+	if got := cfg.CompiledPolicy().Evaluate(client.Identity{URI: "/anything"}); !got.Allowed {
 		t.Fatalf("absent policy Evaluate() = %+v, want allow", got)
 	}
 
@@ -969,7 +969,7 @@ func TestDecodePolicyAbsentAndEmptyAllowByDefault(t *testing.T) {
 policy:
   rules: []
 `))
-	if got := cfg.CompiledPolicy().Evaluate(policy.Request{URI: "/anything"}); !got.Allowed {
+	if got := cfg.CompiledPolicy().Evaluate(client.Identity{URI: "/anything"}); !got.Allowed {
 		t.Fatalf("empty policy Evaluate() = %+v, want allow", got)
 	}
 }
@@ -990,21 +990,25 @@ policy:
     - name: route-legacy
       filter: 'uri prefix "/legacy/"'
       goto:
-        rule: block-admin
+        rule: block-legacy
+    - name: block-legacy
+      filter: 'uri prefix "/legacy/" and not agent keyword "trusted"'
+      deny:
+        reason: "dsl-blocked"
 `))
 	program := cfg.CompiledPolicy()
 	if program == nil {
 		t.Fatal("CompiledPolicy() = nil")
 	}
-	got := program.Evaluate(policy.Request{URI: "/admin/secret", Agent: "Mozilla"})
+	got := program.Evaluate(client.Identity{URI: "/admin/secret", UserAgent: "Mozilla"})
 	if got.Allowed || got.RejectReason != "dsl-blocked" {
 		t.Fatalf("Evaluate(admin) = %+v, want deny dsl-blocked", got)
 	}
-	got = program.Evaluate(policy.Request{URI: "/media/x"})
-	if !got.Allowed || got.Bandwidth != 102400 {
+	got = program.Evaluate(client.Identity{URI: "/media/x"})
+	if !got.Allowed || got.BandwidthLimit != 102400 {
 		t.Fatalf("Evaluate(media) = %+v, want allow bandwidth 102400", got)
 	}
-	got = program.Evaluate(policy.Request{URI: "/legacy/x", Agent: "BadBot/1.0"})
+	got = program.Evaluate(client.Identity{URI: "/legacy/x", UserAgent: "BadBot/1.0"})
 	if got.Allowed || got.RejectReason != "dsl-blocked" {
 		t.Fatalf("Evaluate(legacy) = %+v, want goto deny dsl-blocked", got)
 	}
@@ -1018,8 +1022,8 @@ policy:
       filter: 'uri prefix "/"'
       allow: {}
 `))
-	got := cfg.CompiledPolicy().Evaluate(policy.Request{URI: "/x"})
-	if !got.Allowed || got.Bandwidth != 0 {
+	got := cfg.CompiledPolicy().Evaluate(client.Identity{URI: "/x"})
+	if !got.Allowed || got.BandwidthLimit != 0 {
 		t.Fatalf("Evaluate() = %+v, want allow without bandwidth", got)
 	}
 }
@@ -1176,7 +1180,7 @@ policy:
       filter: 'uri prefix "/b"'
       allow: {}
 `,
-			wantContain: "duplicate rule name",
+			wantContain: "duplicate Policy rule name",
 		},
 		{
 			name: "no action",
@@ -1226,6 +1230,26 @@ policy:
       filter: 'uri prefix "/"'
       goto:
         rule: a
+`,
+			wantContain: "goto cycle",
+		},
+		{
+			name: "goto fallthrough cycle",
+			yaml: `
+policy:
+  rules:
+    - name: a
+      filter: 'uri prefix "/never"'
+      deny:
+        reason: "a-deny"
+    - name: b
+      filter: 'uri prefix "/x"'
+      goto:
+        rule: a
+    - name: c
+      filter: 'uri prefix "/x"'
+      deny:
+        reason: "c-deny"
 `,
 			wantContain: "goto cycle",
 		},

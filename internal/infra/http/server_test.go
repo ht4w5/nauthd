@@ -7,21 +7,18 @@ import (
 	"testing"
 
 	"github.com/ht4w5/nauthd/internal/domain/acl"
+	"github.com/ht4w5/nauthd/internal/domain/client"
 )
 
 type recordingAuthorizer struct {
-	called bool
-	ip     netip.Addr
-	uri    string
-	ua     string
-	reply  acl.Decision
+	called   bool
+	identity client.Identity
+	reply    acl.Decision
 }
 
-func (a *recordingAuthorizer) Decide(ip netip.Addr, uri, userAgent string) acl.Decision {
+func (a *recordingAuthorizer) Decide(identity client.Identity) acl.Decision {
 	a.called = true
-	a.ip = ip
-	a.uri = uri
-	a.ua = userAgent
+	a.identity = identity
 	return a.reply
 }
 
@@ -49,14 +46,14 @@ func TestHandlerPassesRealIPURIAndUserAgentVerbatim(t *testing.T) {
 	if !authz.called {
 		t.Fatal("authorizer was not called")
 	}
-	if authz.ip != netip.MustParseAddr("203.0.113.7") {
-		t.Fatalf("ip = %v, want 203.0.113.7", authz.ip)
+	if authz.identity.IP != netip.MustParseAddr("203.0.113.7") {
+		t.Fatalf("ip = %v, want 203.0.113.7", authz.identity.IP)
 	}
-	if authz.uri != "../../a/../b?x=1" {
-		t.Fatalf("uri = %q, want verbatim header value", authz.uri)
+	if authz.identity.URI != "../../a/../b?x=1" {
+		t.Fatalf("uri = %q, want verbatim header value", authz.identity.URI)
 	}
-	if authz.ua != "BadBot/1.0" {
-		t.Fatalf("ua = %q, want BadBot/1.0", authz.ua)
+	if authz.identity.UserAgent != "BadBot/1.0" {
+		t.Fatalf("ua = %q, want BadBot/1.0", authz.identity.UserAgent)
 	}
 }
 
@@ -69,8 +66,8 @@ func TestHandlerMissingURIHeaderIsEmpty(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
-	if authz.uri != "" {
-		t.Fatalf("uri = %q, want empty string", authz.uri)
+	if authz.identity.URI != "" {
+		t.Fatalf("uri = %q, want empty string", authz.identity.URI)
 	}
 }
 

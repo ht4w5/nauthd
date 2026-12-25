@@ -53,15 +53,15 @@ whitelist:
     - "192.168.0.0/16"
     - "2001:db8:ffff::/48"
 
-# Optional post-deny-rule policy DSL. Rules are evaluated in order only when
-# neither the Whitelist nor a deny Rule decided the request. A false filter
-# moves to the next rule; falling off the end defaults to allow. Each rule has
-# exactly one of allow, deny, or goto.
+# Optional Policy DSL evaluated after deny Rules. Policy rules are evaluated in
+# order only when neither the Whitelist nor a deny Rule decided the request. A
+# false filter moves to the next Policy rule; falling off the end defaults to
+# allow. Each Policy rule has exactly one of allow, deny, or goto.
 #
 # Filters are boolean expressions over src (CIDR), uri, and agent using
 # and/or/not, parentheses, and prefix/suffix/keyword/regex string predicates.
 # The URI input comes from nginx $uri (path only, no query) via Nauthd-URI.
-# Deny reasons must satisfy the built-in Reason rules and policy.reason_regex.
+# Deny reasons must satisfy built-in Reason validation and policy.reason_regex.
 # An allow action may set bandwidth (bytes per second), which nauthd returns as
 # Nauthd-Bandwidth-Limit for nginx to apply with limit_rate.
 #

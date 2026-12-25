@@ -44,8 +44,10 @@ Adjust the upstream address in `nauthd.conf` to match nauthd's `server.listen`
   still denies the request.
 - Captures the Reject reason from `Nauthd-Reject-Reason` with
   `auth_request_set $nauthd_reject_reason $upstream_http_nauthd_reject_reason;`
-  and logs it with the `nauthd` `log_format`:
-  `'$remote_addr "$request" $status reason="$nauthd_reject_reason"'`.
+  and the optional bandwidth limit from `Nauthd-Bandwidth-Limit` with
+  `auth_request_set $nauthd_bandwidth_limit $upstream_http_nauthd_bandwidth_limit;`,
+  logging them with the `nauthd` `log_format`:
+  `'$remote_addr "$request" $status reason="$nauthd_reject_reason" bandwidth="$nauthd_bandwidth_limit"'`.
 
 ### Policy DSL and bandwidth delegation
 

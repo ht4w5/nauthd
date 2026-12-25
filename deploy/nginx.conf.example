@@ -37,7 +37,8 @@ http {
     # auth subrequest's $upstream_http_* value directly to the parent request's
     # access log, so log the captured variable.
     log_format nauthd '$remote_addr "$request" $status '
-                      'reason="$nauthd_reject_reason"';
+                      'reason="$nauthd_reject_reason" '
+                      'bandwidth="$nauthd_bandwidth_limit"';
     access_log access.log nauthd;
 
     # Empty Nauthd-Bandwidth-Limit (no policy bandwidth limit) becomes 0 =
