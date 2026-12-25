@@ -7,7 +7,7 @@ import (
 )
 
 func TestEvaluateStepGuardFailsClosed(t *testing.T) {
-	filter, err := parseFilter(`uri prefix "/"`)
+	filter, err := parseFilter(`uri prefix "/"`, nil)
 	if err != nil {
 		t.Fatalf("parseFilter() error = %v", err)
 	}

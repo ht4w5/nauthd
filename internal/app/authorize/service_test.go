@@ -17,7 +17,7 @@ func (r staticReader) Load() *acl.Ruleset { return r.ruleset }
 
 func compilePolicy(t *testing.T, rules []policy.Rule) *policy.Compiled {
 	t.Helper()
-	program, err := policy.Compile(rules, "")
+	program, err := policy.Compile(rules, "", nil)
 	if err != nil {
 		t.Fatalf("policy.Compile() error = %v", err)
 	}

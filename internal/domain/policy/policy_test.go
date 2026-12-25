@@ -11,7 +11,7 @@ import (
 
 func mustCompile(t *testing.T, rules []policy.Rule, reasonRegex string) *policy.Compiled {
 	t.Helper()
-	program, err := policy.Compile(rules, reasonRegex)
+	program, err := policy.Compile(rules, reasonRegex, nil)
 	if err != nil {
 		t.Fatalf("Compile() error = %v", err)
 	}
@@ -642,7 +642,7 @@ func TestCompileErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := policy.Compile(tt.rules, tt.reasonRegex)
+			_, err := policy.Compile(tt.rules, tt.reasonRegex, nil)
 			if tt.wantErr == "" {
 				if err != nil {
 					t.Fatalf("Compile() error = %v, want nil", err)

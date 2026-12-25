@@ -19,6 +19,8 @@ sources:
         reason: "deny-rule"
 policy:
   reason_regex: '^dsl-[a-z0-9-]+$'
+  filter_macros:
+    blocked_agent: 'agent keyword "blocked"'
   rules:
     - name: deny-admin
       filter: 'uri prefix "/admin" and not agent keyword "trusted"'
@@ -37,7 +39,7 @@ policy:
       goto:
         rule: legacy-deny
     - name: legacy-deny
-      filter: 'uri prefix "/legacy/" and agent keyword "blocked"'
+      filter: 'uri prefix "/legacy/" and macro blocked_agent'
       deny:
         reason: "dsl-legacy-blocked"
     - name: legacy-fallback-allow

@@ -50,8 +50,13 @@ type Compiled struct {
 	byName map[string]int
 }
 
-// Compile validates and compiles an ordered list of Policy rules.
-func Compile(rules []Rule, reasonRegex string) (*Compiled, error) {
+// Compile validates and compiles an ordered list of Policy rules and the
+// pre-defined filter macros available to their filters.
+func Compile(rules []Rule, reasonRegex string, filterMacros map[string]string) (*Compiled, error) {
+	macros, err := newMacroTable(filterMacros)
+	if err != nil {
+		return nil, err
+	}
 	var reasonRE *regexp.Regexp
 	if reasonRegex != "" {
 		re, err := regexp.Compile(reasonRegex)
@@ -111,7 +116,7 @@ func Compile(rules []Rule, reasonRegex string) (*Compiled, error) {
 		if rule.Goto != nil && strings.TrimSpace(rule.Goto.Rule) == "" {
 			return nil, fmt.Errorf("Policy rule %q: goto.rule must not be empty", rule.Name)
 		}
-		filter, err := parseFilter(rule.Filter)
+		filter, err := parseFilter(rule.Filter, macros)
 		if err != nil {
 			return nil, fmt.Errorf("Policy rule %q filter: %w", rule.Name, err)
 		}

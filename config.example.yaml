@@ -69,9 +69,13 @@ whitelist:
 #
 policy:
   reason_regex: '^[a-z0-9._-]+$'
+  # Optional reusable filter snippets. Invoke them in a filter with
+  # `macro <name>`; macros may invoke other macros (cycles are rejected).
+  filter_macros:
+    bad_bot: 'agent regex "^BadBot/[0-9]+$"'
   rules:
     - name: deny-admin-untrusted
-      filter: '(uri prefix "/admin/" and not agent keyword "trusted-monitor") or agent regex "^BadBot/[0-9]+$"'
+      filter: '(uri prefix "/admin/" and not agent keyword "trusted-monitor") or macro bad_bot'
       deny:
         reason: "policy-blocked"
 

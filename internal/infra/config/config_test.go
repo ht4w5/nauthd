@@ -1336,3 +1336,106 @@ policy:
 		})
 	}
 }
+
+func TestDecodePolicyFilterMacros(t *testing.T) {
+	cfg := mustDecode(t, withPolicy(`
+policy:
+  filter_macros:
+    bad_bot: 'agent regex "^BadBot/"'
+    bad_path: 'uri prefix "/admin"'
+  rules:
+    - name: deny-bot-admin
+      filter: 'macro bad_bot and macro bad_path'
+      deny:
+        reason: "dsl-blocked"
+`))
+	program := cfg.CompiledPolicy()
+	got := program.Evaluate(client.Identity{URI: "/admin/users", UserAgent: "BadBot/1.0"})
+	if got.Allowed || got.RejectReason != "dsl-blocked" {
+		t.Fatalf("Evaluate() = %+v, want deny dsl-blocked", got)
+	}
+	got = program.Evaluate(client.Identity{URI: "/admin/users", UserAgent: "Mozilla/5.0"})
+	if !got.Allowed {
+		t.Fatalf("Evaluate() = %+v, want allow", got)
+	}
+}
+
+func TestDecodeRejectsInvalidPolicyFilterMacros(t *testing.T) {
+	tests := []struct {
+		name        string
+		yaml        string
+		wantContain string
+	}{
+		{
+			name: "unknown macro in rule",
+			yaml: `
+policy:
+  filter_macros:
+    x: 'uri prefix "/"'
+  rules:
+    - name: r
+      filter: 'macro missing'
+      allow: {}
+`,
+			wantContain: `unknown macro "missing"`,
+		},
+		{
+			name: "unknown macro in definition",
+			yaml: `
+policy:
+  filter_macros:
+    x: 'macro missing'
+`,
+			wantContain: `unknown macro "missing"`,
+		},
+		{
+			name: "macro cycle",
+			yaml: `
+policy:
+  filter_macros:
+    x: 'macro y'
+    y: 'macro x'
+`,
+			wantContain: "macro cycle",
+		},
+		{
+			name: "invalid macro name",
+			yaml: `
+policy:
+  filter_macros:
+    bad name: 'uri prefix "/"'
+`,
+			wantContain: "must contain only letters",
+		},
+		{
+			name: "invalid macro snippet",
+			yaml: `
+policy:
+  filter_macros:
+    x: 'uri regex "("'
+`,
+			wantContain: "invalid regex",
+		},
+		{
+			name: "non-string macro snippet",
+			yaml: `
+policy:
+  filter_macros:
+    x:
+      - 'uri prefix "/"'
+`,
+			wantContain: "cannot unmarshal",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := decode(t, withPolicy(tt.yaml))
+			if err == nil {
+				t.Fatal("Decode() error = nil, want error")
+			}
+			if !strings.Contains(err.Error(), tt.wantContain) {
+				t.Fatalf("Decode() error = %q, want containing %q", err, tt.wantContain)
+			}
+		})
+	}
+}

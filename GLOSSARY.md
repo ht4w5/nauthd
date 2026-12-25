@@ -46,3 +46,7 @@ _Avoid_: using Policy as a synonym for Ruleset
 **Policy rule**:
 A named entry in the Policy with a boolean filter and exactly one action: `allow` (optionally with a bandwidth limit in bytes per second), `deny` (with a Reason), or `goto` (to another Policy rule).
 _Avoid_: rule (unqualified); reserve Rule for deny Rules
+
+**Filter macro**:
+A named, reusable boolean filter snippet under `policy.filter_macros`, invoked inside a Policy rule filter as `macro <name>`.
+_Avoid_: function, helper

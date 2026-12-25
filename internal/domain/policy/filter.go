@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/ht4w5/nauthd/internal/domain/acl"
@@ -130,6 +131,99 @@ func lexQuoted(input string, start int) (token, int, error) {
 	return token{}, 0, fmt.Errorf("unterminated %s-quoted string at byte %d", style, start)
 }
 
+type macroState uint8
+
+const (
+	macroUnvisited macroState = iota
+	macroVisiting
+	macroDone
+)
+
+type macroTable struct {
+	definitions map[string]string
+	compiled    map[string]expr
+	state       map[string]macroState
+}
+
+func newMacroTable(definitions map[string]string) (*macroTable, error) {
+	t := &macroTable{
+		definitions: definitions,
+		compiled:    make(map[string]expr, len(definitions)),
+		state:       make(map[string]macroState, len(definitions)),
+	}
+	if len(definitions) == 0 {
+		return t, nil
+	}
+	names := make([]string, 0, len(definitions))
+	for name := range definitions {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if err := validateMacroName(name); err != nil {
+			return nil, fmt.Errorf("policy.filter_macros[%q]: %w", name, err)
+		}
+	}
+	for _, name := range names {
+		if _, err := t.resolve(name); err != nil {
+			return nil, fmt.Errorf("policy.filter_macros[%q]: %w", name, err)
+		}
+	}
+	return t, nil
+}
+
+func validateMacroName(name string) error {
+	if name == "" {
+		return fmt.Errorf("macro name must not be empty")
+	}
+	if isReservedFilterWord(name) {
+		return fmt.Errorf("macro name %q is a reserved filter word", name)
+	}
+	for i := 0; i < len(name); i++ {
+		ch := name[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+			(ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.' {
+			continue
+		}
+		return fmt.Errorf("macro name %q must contain only letters, digits, _, -, or .", name)
+	}
+	return nil
+}
+
+func isReservedFilterWord(word string) bool {
+	switch word {
+	case "and", "or", "not", "src", "uri", "agent", "prefix", "suffix",
+		"keyword", "regex", "macro":
+		return true
+	default:
+		return false
+	}
+}
+
+func (t *macroTable) resolve(name string) (expr, error) {
+	if t == nil {
+		return nil, fmt.Errorf("unknown macro %q", name)
+	}
+	if compiled, ok := t.compiled[name]; ok {
+		return compiled, nil
+	}
+	if t.state[name] == macroVisiting {
+		return nil, fmt.Errorf("macro cycle detected at %q", name)
+	}
+	source, ok := t.definitions[name]
+	if !ok {
+		return nil, fmt.Errorf("unknown macro %q", name)
+	}
+	t.state[name] = macroVisiting
+	compiled, err := parseFilter(source, t)
+	if err != nil {
+		return nil, err
+	}
+	t.state[name] = macroDone
+	t.compiled[name] = compiled
+	return compiled, nil
+}
+
 type expr interface {
 	eval(client.Identity) bool
 }
@@ -203,6 +297,7 @@ func (e stringExpr) eval(id client.Identity) bool {
 type filterParser struct {
 	tokens []token
 	pos    int
+	macros *macroTable
 }
 
 func (p *filterParser) peek() token { return p.tokens[p.pos] }
@@ -215,7 +310,7 @@ func (p *filterParser) next() token {
 	return tok
 }
 
-func parseFilter(input string) (expr, error) {
+func parseFilter(input string, macros *macroTable) (expr, error) {
 	if strings.TrimSpace(input) == "" {
 		return nil, fmt.Errorf("filter must not be empty")
 	}
@@ -223,7 +318,7 @@ func parseFilter(input string) (expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &filterParser{tokens: tokens}
+	p := &filterParser{tokens: tokens, macros: macros}
 	node, err := p.parseOr()
 	if err != nil {
 		return nil, err
@@ -298,6 +393,19 @@ func (p *filterParser) parsePrimary() (expr, error) {
 			return p.parseStringPredicate(fieldURI, tok.pos)
 		case "agent":
 			return p.parseStringPredicate(fieldAgent, tok.pos)
+		case "macro":
+			nameTok := p.next()
+			if nameTok.kind != tokenWord {
+				return nil, fmt.Errorf(
+					"expected macro name after macro at byte %d, got %s",
+					tok.pos, nameTok.describe(),
+				)
+			}
+			compiled, err := p.macros.resolve(nameTok.text)
+			if err != nil {
+				return nil, fmt.Errorf("%w at byte %d", err, nameTok.pos)
+			}
+			return compiled, nil
 		default:
 			return nil, fmt.Errorf("unexpected word %q at byte %d", tok.text, tok.pos)
 		}

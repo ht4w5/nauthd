@@ -91,8 +91,9 @@ type InlineRuleConfig struct {
 }
 
 type PolicyConfig struct {
-	ReasonRegex string             `yaml:"reason_regex"`
-	Rules       []PolicyRuleConfig `yaml:"rules"`
+	ReasonRegex  string             `yaml:"reason_regex"`
+	FilterMacros map[string]string  `yaml:"filter_macros"`
+	Rules        []PolicyRuleConfig `yaml:"rules"`
 }
 
 type PolicyRuleConfig struct {
@@ -258,7 +259,7 @@ func (c *Config) validatePolicy() error {
 		}
 		rules = append(rules, rule)
 	}
-	program, err := policy.Compile(rules, c.Policy.ReasonRegex)
+	program, err := policy.Compile(rules, c.Policy.ReasonRegex, c.Policy.FilterMacros)
 	if err != nil {
 		return fmt.Errorf("policy: %w", err)
 	}
