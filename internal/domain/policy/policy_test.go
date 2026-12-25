@@ -98,6 +98,36 @@ func TestFilterPredicates(t *testing.T) {
 			wantAllow: false,
 		},
 		{
+			name:      "uri exact match double quoted",
+			filter:    `uri "/admin/users"`,
+			req:       client.Identity{URI: "/admin/users"},
+			wantAllow: false,
+		},
+		{
+			name:      "uri exact match single quoted",
+			filter:    `uri '/admin/users'`,
+			req:       client.Identity{URI: "/admin/users"},
+			wantAllow: false,
+		},
+		{
+			name:      "uri exact match is not prefix",
+			filter:    `uri "/admin"`,
+			req:       client.Identity{URI: "/admin/users"},
+			wantAllow: true,
+		},
+		{
+			name:      "uri exact match is case-sensitive",
+			filter:    `uri "/Admin"`,
+			req:       client.Identity{URI: "/admin"},
+			wantAllow: true,
+		},
+		{
+			name:      "uri exact empty matches missing header",
+			filter:    `uri ""`,
+			req:       client.Identity{},
+			wantAllow: false,
+		},
+		{
 			name:      "uri suffix match",
 			filter:    `uri suffix ".php"`,
 			req:       client.Identity{URI: "/index.php"},
@@ -125,6 +155,36 @@ func TestFilterPredicates(t *testing.T) {
 			name:      "agent prefix match",
 			filter:    `agent prefix "BadBot/"`,
 			req:       client.Identity{UserAgent: "BadBot/1.0"},
+			wantAllow: false,
+		},
+		{
+			name:      "agent exact match",
+			filter:    `agent "BadBot/1.0"`,
+			req:       client.Identity{UserAgent: "BadBot/1.0"},
+			wantAllow: false,
+		},
+		{
+			name:      "agent exact match single quoted",
+			filter:    `agent 'BadBot/1.0'`,
+			req:       client.Identity{UserAgent: "BadBot/1.0"},
+			wantAllow: false,
+		},
+		{
+			name:      "agent exact match is not keyword",
+			filter:    `agent "BadBot"`,
+			req:       client.Identity{UserAgent: "BadBot/1.0"},
+			wantAllow: true,
+		},
+		{
+			name:      "agent exact match is case-sensitive",
+			filter:    `agent "badbot/1.0"`,
+			req:       client.Identity{UserAgent: "BadBot/1.0"},
+			wantAllow: true,
+		},
+		{
+			name:      "agent exact empty matches missing header",
+			filter:    `agent ""`,
+			req:       client.Identity{},
 			wantAllow: false,
 		},
 		{

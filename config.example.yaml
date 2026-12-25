@@ -60,6 +60,8 @@ whitelist:
 #
 # Filters are boolean expressions over src (CIDR), uri, and agent using
 # and/or/not, parentheses, and prefix/suffix/keyword/regex string predicates.
+# A bare quoted literal is an exact match, for example agent "BadBot/1.0" or
+# uri '/admin/users'.
 # The URI input comes from nginx $uri (path only, no query) via Nauthd-URI.
 # Deny reasons must satisfy built-in Reason validation and policy.reason_regex.
 # An allow action may set bandwidth (bytes per second), which nauthd returns as

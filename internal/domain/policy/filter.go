@@ -169,6 +169,7 @@ const (
 	opSuffix
 	opKeyword
 	opRegex
+	opExact
 )
 
 type stringExpr struct {
@@ -184,6 +185,8 @@ func (e stringExpr) eval(id client.Identity) bool {
 		value = id.URI
 	}
 	switch e.op {
+	case opExact:
+		return value == e.literal
 	case opPrefix:
 		return strings.HasPrefix(value, e.literal)
 	case opSuffix:
@@ -317,8 +320,15 @@ func (p *filterParser) parseSrcPredicate(pos int) (expr, error) {
 
 func (p *filterParser) parseStringPredicate(field stringField, pos int) (expr, error) {
 	opTok := p.next()
+	if opTok.kind == tokenString {
+		// Direct quoted literal means exact equality: agent "BadBot/1.0".
+		return stringExpr{field: field, op: opExact, literal: opTok.text}, nil
+	}
 	if opTok.kind != tokenWord {
-		return nil, fmt.Errorf("expected string operator at byte %d, got %s", opTok.pos, opTok.describe())
+		return nil, fmt.Errorf(
+			"expected quoted string or string operator at byte %d, got %s",
+			opTok.pos, opTok.describe(),
+		)
 	}
 	var op stringOp
 	switch opTok.text {
@@ -332,7 +342,7 @@ func (p *filterParser) parseStringPredicate(field stringField, pos int) (expr, e
 		op = opRegex
 	default:
 		return nil, fmt.Errorf(
-			"unsupported string operator %q at byte %d (expected prefix, suffix, keyword, or regex)",
+			"unsupported string operator %q at byte %d (expected prefix, suffix, keyword, regex, or a quoted exact string)",
 			opTok.text, opTok.pos,
 		)
 	}
