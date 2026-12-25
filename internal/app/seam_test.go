@@ -415,11 +415,12 @@ func (a *runningApp) stop(t *testing.T) {
 }
 
 type authResult struct {
-	status       int
-	protoMajor   int
-	rejectReason string
-	reasonValues []string
-	body         string
+	status         int
+	protoMajor     int
+	rejectReason   string
+	reasonValues   []string
+	bandwidthLimit string
+	body           string
 }
 
 func requestAuth(t *testing.T, client *stdhttp.Client, method, url string, ip, ua string, headers ...string) authResult {
@@ -454,11 +455,12 @@ func requestAuth(t *testing.T, client *stdhttp.Client, method, url string, ip, u
 		t.Fatalf("read body: %v", err)
 	}
 	return authResult{
-		status:       resp.StatusCode,
-		protoMajor:   resp.ProtoMajor,
-		rejectReason: resp.Header.Get("Nauthd-Reject-Reason"),
-		reasonValues: resp.Header.Values("Nauthd-Reject-Reason"),
-		body:         string(rawBody),
+		status:         resp.StatusCode,
+		protoMajor:     resp.ProtoMajor,
+		rejectReason:   resp.Header.Get("Nauthd-Reject-Reason"),
+		reasonValues:   resp.Header.Values("Nauthd-Reject-Reason"),
+		bandwidthLimit: resp.Header.Get("Nauthd-Bandwidth-Limit"),
+		body:           string(rawBody),
 	}
 }
 

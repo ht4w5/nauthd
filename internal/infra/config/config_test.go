@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ht4w5/nauthd/internal/domain/policy"
 	"github.com/ht4w5/nauthd/internal/identity"
 )
 
@@ -946,6 +947,367 @@ sources:
 		t.Run("reject "+tt.name, func(t *testing.T) {
 			if _, err := decode(t, tt.yaml); err == nil {
 				t.Fatal("expected config error")
+			}
+		})
+	}
+}
+
+func withPolicy(policyYAML string) string {
+	return minimalValidConfig + "\n" + policyYAML
+}
+
+func TestDecodePolicyAbsentAndEmptyAllowByDefault(t *testing.T) {
+	cfg := mustDecode(t, minimalValidConfig)
+	if cfg.CompiledPolicy() == nil {
+		t.Fatal("CompiledPolicy() = nil, want compiled empty policy")
+	}
+	if got := cfg.CompiledPolicy().Evaluate(policy.Request{URI: "/anything"}); !got.Allowed {
+		t.Fatalf("absent policy Evaluate() = %+v, want allow", got)
+	}
+
+	cfg = mustDecode(t, withPolicy(`
+policy:
+  rules: []
+`))
+	if got := cfg.CompiledPolicy().Evaluate(policy.Request{URI: "/anything"}); !got.Allowed {
+		t.Fatalf("empty policy Evaluate() = %+v, want allow", got)
+	}
+}
+
+func TestDecodeValidPolicy(t *testing.T) {
+	cfg := mustDecode(t, withPolicy(`
+policy:
+  reason_regex: '^dsl-[a-z0-9-]+$'
+  rules:
+    - name: block-admin
+      filter: '(uri prefix "/admin" and not agent keyword "trusted") or agent regex "^BadBot/"'
+      deny:
+        reason: "dsl-blocked"
+    - name: throttle-media
+      filter: 'uri prefix "/media/" and not src 10.0.0.0/8'
+      allow:
+        bandwidth: 102400
+    - name: route-legacy
+      filter: 'uri prefix "/legacy/"'
+      goto:
+        rule: block-admin
+`))
+	program := cfg.CompiledPolicy()
+	if program == nil {
+		t.Fatal("CompiledPolicy() = nil")
+	}
+	got := program.Evaluate(policy.Request{URI: "/admin/secret", Agent: "Mozilla"})
+	if got.Allowed || got.RejectReason != "dsl-blocked" {
+		t.Fatalf("Evaluate(admin) = %+v, want deny dsl-blocked", got)
+	}
+	got = program.Evaluate(policy.Request{URI: "/media/x"})
+	if !got.Allowed || got.Bandwidth != 102400 {
+		t.Fatalf("Evaluate(media) = %+v, want allow bandwidth 102400", got)
+	}
+	got = program.Evaluate(policy.Request{URI: "/legacy/x", Agent: "BadBot/1.0"})
+	if got.Allowed || got.RejectReason != "dsl-blocked" {
+		t.Fatalf("Evaluate(legacy) = %+v, want goto deny dsl-blocked", got)
+	}
+}
+
+func TestDecodePolicyAllowActionWithoutBandwidth(t *testing.T) {
+	cfg := mustDecode(t, withPolicy(`
+policy:
+  rules:
+    - name: allow-all-paths
+      filter: 'uri prefix "/"'
+      allow: {}
+`))
+	got := cfg.CompiledPolicy().Evaluate(policy.Request{URI: "/x"})
+	if !got.Allowed || got.Bandwidth != 0 {
+		t.Fatalf("Evaluate() = %+v, want allow without bandwidth", got)
+	}
+}
+
+func TestDecodeRejectsUnknownPolicyKeys(t *testing.T) {
+	tests := []struct {
+		name string
+		yaml string
+	}{
+		{
+			name: "unknown policy key",
+			yaml: `
+policy:
+  unknown: true
+`,
+		},
+		{
+			name: "unknown rule key",
+			yaml: `
+policy:
+  rules:
+    - name: r
+      filter: 'uri prefix "/"'
+      allow: {}
+      extra: true
+`,
+		},
+		{
+			name: "generic action wrapper disallowed",
+			yaml: `
+policy:
+  rules:
+    - name: r
+      filter: 'uri prefix "/"'
+      action: allow
+`,
+		},
+		{
+			name: "unknown allow key",
+			yaml: `
+policy:
+  rules:
+    - name: r
+      filter: 'uri prefix "/"'
+      allow:
+        bandwidth: 10
+        reason: nope
+`,
+		},
+		{
+			name: "unknown deny key",
+			yaml: `
+policy:
+  rules:
+    - name: r
+      filter: 'uri prefix "/"'
+      deny:
+        reason: why
+        bandwidth: 10
+`,
+		},
+		{
+			name: "unknown goto key",
+			yaml: `
+policy:
+  rules:
+    - name: r
+      filter: 'uri prefix "/"'
+      goto:
+        rule: r
+        bandwidth: 10
+`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := decode(t, withPolicy(tt.yaml)); err == nil {
+				t.Fatal("Decode() error = nil, want error")
+			}
+		})
+	}
+}
+
+func TestDecodeRejectsInvalidPolicy(t *testing.T) {
+	tests := []struct {
+		name        string
+		yaml        string
+		wantContain string
+	}{
+		{
+			name: "empty filter",
+			yaml: `
+policy:
+  rules:
+    - name: r
+      filter: ""
+      allow: {}
+`,
+			wantContain: "filter must not be empty",
+		},
+		{
+			name: "invalid filter syntax",
+			yaml: `
+policy:
+  rules:
+    - name: r
+      filter: 'uri prefix "/" and'
+      allow: {}
+`,
+			wantContain: "filter",
+		},
+		{
+			name: "invalid CIDR",
+			yaml: `
+policy:
+  rules:
+    - name: r
+      filter: 'src 300.0.0.0/8'
+      allow: {}
+`,
+			wantContain: "invalid CIDR",
+		},
+		{
+			name: "invalid regex",
+			yaml: `
+policy:
+  rules:
+    - name: r
+      filter: 'uri regex "("'
+      allow: {}
+`,
+			wantContain: "invalid regex",
+		},
+		{
+			name: "invalid string escape",
+			yaml: `
+policy:
+  rules:
+    - name: r
+      filter: 'uri prefix "a\q"'
+      allow: {}
+`,
+			wantContain: "invalid escape",
+		},
+		{
+			name: "duplicate names",
+			yaml: `
+policy:
+  rules:
+    - name: r
+      filter: 'uri prefix "/a"'
+      allow: {}
+    - name: r
+      filter: 'uri prefix "/b"'
+      allow: {}
+`,
+			wantContain: "duplicate rule name",
+		},
+		{
+			name: "no action",
+			yaml: `
+policy:
+  rules:
+    - name: r
+      filter: 'uri prefix "/"'
+`,
+			wantContain: "exactly one of allow, deny, or goto",
+		},
+		{
+			name: "multiple actions",
+			yaml: `
+policy:
+  rules:
+    - name: r
+      filter: 'uri prefix "/"'
+      allow: {}
+      deny:
+        reason: why
+`,
+			wantContain: "exactly one of allow, deny, or goto",
+		},
+		{
+			name: "missing goto target",
+			yaml: `
+policy:
+  rules:
+    - name: r
+      filter: 'uri prefix "/"'
+      goto:
+        rule: missing
+`,
+			wantContain: "does not exist",
+		},
+		{
+			name: "goto cycle",
+			yaml: `
+policy:
+  rules:
+    - name: a
+      filter: 'uri prefix "/"'
+      goto:
+        rule: b
+    - name: b
+      filter: 'uri prefix "/"'
+      goto:
+        rule: a
+`,
+			wantContain: "goto cycle",
+		},
+		{
+			name: "empty deny reason",
+			yaml: `
+policy:
+  rules:
+    - name: r
+      filter: 'uri prefix "/"'
+      deny:
+        reason: ""
+`,
+			wantContain: "invalid deny.reason",
+		},
+		{
+			name: "deny reason with colon",
+			yaml: `
+policy:
+  rules:
+    - name: r
+      filter: 'uri prefix "/"'
+      deny:
+        reason: "a:b"
+`,
+			wantContain: "invalid deny.reason",
+		},
+		{
+			name: "deny reason rejected by reason_regex",
+			yaml: `
+policy:
+  reason_regex: '^dsl-'
+  rules:
+    - name: r
+      filter: 'uri prefix "/"'
+      deny:
+        reason: other
+`,
+			wantContain: "does not match policy.reason_regex",
+		},
+		{
+			name: "invalid policy reason_regex",
+			yaml: `
+policy:
+  reason_regex: '('
+  rules: []
+`,
+			wantContain: "policy.reason_regex",
+		},
+		{
+			name: "zero bandwidth",
+			yaml: `
+policy:
+  rules:
+    - name: r
+      filter: 'uri prefix "/"'
+      allow:
+        bandwidth: 0
+`,
+			wantContain: "allow.bandwidth must be positive",
+		},
+		{
+			name: "negative bandwidth",
+			yaml: `
+policy:
+  rules:
+    - name: r
+      filter: 'uri prefix "/"'
+      allow:
+        bandwidth: -5
+`,
+			wantContain: "allow.bandwidth must be positive",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := decode(t, withPolicy(tt.yaml))
+			if err == nil {
+				t.Fatal("Decode() error = nil, want error")
+			}
+			if !strings.Contains(err.Error(), tt.wantContain) {
+				t.Fatalf("Decode() error = %q, want containing %q", err, tt.wantContain)
 			}
 		})
 	}

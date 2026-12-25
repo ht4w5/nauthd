@@ -43,7 +43,7 @@ func newHandlerWithStoreAndRegistry(ctx context.Context, cfg *config.Config, log
 	observer.add(newRefreshMetricsObserver(registry, configuredHTTPSources(sources), func() *acl.Ruleset {
 		return st.Load()
 	}))
-	authz := authorize.New(st)
+	authz := authorize.New(st, cfg.CompiledPolicy())
 	handler := infrahttp.NewHandler(authz, newAuthObserver(registry, logger))
 	refreshSvc := refresh.New(st, refresh.Config{
 		Sources:              sources,

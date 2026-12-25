@@ -53,6 +53,8 @@ fi
 
 mkdir -p "$TMP/prefix" "$TMP/nauthd" "$TMP/backend"
 printf 'backend-ok\n' > "$TMP/backend/index.html"
+mkdir -p "$TMP/backend/limited"
+printf 'limited-ok\n' > "$TMP/backend/limited/index.html"
 
 # Verify the shipped example itself passes nginx -t in a fresh temp prefix.
 example_prefix="$TMP/example-prefix"
@@ -78,6 +80,21 @@ sources:
         reason: "cidr-block"
       - user_agent: "BadBot/1.0"
         reason: "ua-block"
+policy:
+  reason_regex: '^[a-z0-9-]+$'
+  rules:
+    - name: deny-policy-path
+      filter: 'uri prefix "/policy-deny"'
+      deny:
+        reason: "dsl-blocked"
+    - name: deny-query-stripped
+      filter: 'uri suffix "block-query"'
+      deny:
+        reason: "dsl-uri-blocked"
+    - name: throttle-limited
+      filter: 'uri prefix "/limited/"'
+      allow:
+        bandwidth: 1024
 EOF
 
 cat > "$TMP/nauthd/config-unix.yaml" <<EOF
@@ -100,6 +117,21 @@ sources:
         reason: "cidr-block"
       - user_agent: "BadBot/1.0"
         reason: "ua-block"
+policy:
+  reason_regex: '^[a-z0-9-]+$'
+  rules:
+    - name: deny-policy-path
+      filter: 'uri prefix "/policy-deny"'
+      deny:
+        reason: "dsl-blocked"
+    - name: deny-query-stripped
+      filter: 'uri suffix "block-query"'
+      deny:
+        reason: "dsl-uri-blocked"
+    - name: throttle-limited
+      filter: 'uri prefix "/limited/"'
+      allow:
+        bandwidth: 1024
 EOF
 
 # Build a temporary copy of the shipped example with unprivileged ports for
@@ -170,6 +202,36 @@ wait_port "$NAUTHD_PORT"
 
 "$NGINX" -t -p "$TMP/prefix" -c "$TMP/prefix/nginx.conf" -e "$TMP/prefix/error.log" >/dev/null
 "$NGINX" -p "$TMP/prefix" -c "$TMP/prefix/nginx.conf" -e "$TMP/prefix/error.log"
+policy_checks() {
+    local pass="$1"
+    local out
+    out="$(curl -sS -o "$TMP/policy-deny-${pass}.body" -w '%{http_code}' "http://127.0.0.1:${NGINX_HTTP_PORT}/policy-deny/x" -A 'curl-test')"
+    if [ "$out" != "403" ]; then
+        echo "FAIL (${pass}): policy deny expected 403, got $out" >&2
+        exit 1
+    fi
+    if ! grep -q "GET /policy-deny/x HTTP/1.1\" 403 reason=\"dsl-blocked\"" "$TMP/prefix/access.log"; then
+        echo "FAIL (${pass}): access log missing policy reject reason dsl-blocked" >&2
+        cat "$TMP/prefix/access.log" >&2
+        exit 1
+    fi
+    out="$(curl -sS -o "$TMP/policy-uri-${pass}.body" -w '%{http_code}' "http://127.0.0.1:${NGINX_HTTP_PORT}/block-query?foo=bar" -A 'curl-test')"
+    if [ "$out" != "403" ]; then
+        echo "FAIL (${pass}): policy URI path deny expected 403, got $out" >&2
+        exit 1
+    fi
+    if ! grep -q "GET /block-query?foo=bar HTTP/1.1\" 403 reason=\"dsl-uri-blocked\"" "$TMP/prefix/access.log"; then
+        echo "FAIL (${pass}): access log missing policy URI reject reason" >&2
+        cat "$TMP/prefix/access.log" >&2
+        exit 1
+    fi
+    out="$(curl -sS -o "$TMP/policy-limit-${pass}.body" -w '%{http_code}' "http://127.0.0.1:${NGINX_HTTP_PORT}/limited/" -A 'curl-test')"
+    if [ "$out" != "200" ] || ! grep -q 'limited-ok' "$TMP/policy-limit-${pass}.body"; then
+        echo "FAIL (${pass}): policy allow with bandwidth expected 200 + backend body, got $out" >&2
+        exit 1
+    fi
+}
+
 wait_port "$NGINX_HTTP_PORT"
 
 allow_out="$(curl -sS -o "$TMP/allow.body" -w '%{http_code}' "http://127.0.0.1:${NGINX_HTTP_PORT}/" -A 'curl-test')"
@@ -200,6 +262,8 @@ if ! grep -q '^127.0.0.2 "GET / HTTP/1.1" 403 reason="cidr-block"' "$TMP/prefix/
     exit 1
 fi
 
+policy_checks tcp
+
 # Stop nauthd; nginx must fail open to the backend even for a denied UA.
 kill "$tcp_nauthd_pid" 2>/dev/null || true
 wait "$tcp_nauthd_pid" 2>/dev/null || true
@@ -210,7 +274,7 @@ if [ "$failopen_out" != "200" ] || ! grep -q 'backend-ok' "$TMP/failopen.body"; 
     exit 1
 fi
 
-echo "PASS (tcp): allow=200, deny-ua=403 reason=ua-block, deny-cidr=403 reason=cidr-block, fail-open=200"
+echo "PASS (tcp): allow=200, deny-ua=403 reason=ua-block, deny-cidr=403 reason=cidr-block, dsl=403/200, fail-open=200"
 
 # Second pass: same checks with nauthd on a Unix socket in the temporary
 # directory and the nginx upstream rewritten to the server unix:... form.
@@ -259,6 +323,8 @@ if ! grep -q '^127.0.0.2 "GET / HTTP/1.1" 403 reason="cidr-block"' "$TMP/prefix/
     exit 1
 fi
 
+policy_checks unix
+
 # Stop nauthd; nginx must fail open over the socket even for a denied UA.
 kill "$unix_nauthd_pid" 2>/dev/null || true
 wait "$unix_nauthd_pid" 2>/dev/null || true
@@ -279,4 +345,4 @@ if ! grep -Fq 'subrequest: "/_nauthd_auth"' "$TMP/prefix/error.log"; then
     exit 1
 fi
 
-echo "PASS (unix): allow=200, deny-ua=403 reason=ua-block, deny-cidr=403 reason=cidr-block, fail-open=200"
+echo "PASS (unix): allow=200, deny-ua=403 reason=ua-block, deny-cidr=403 reason=cidr-block, dsl=403/200, fail-open=200"

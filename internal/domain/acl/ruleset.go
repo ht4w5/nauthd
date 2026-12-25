@@ -2,13 +2,21 @@ package acl
 
 import "net/netip"
 
-// Decision is the outcome of evaluating a Client identity against a Ruleset.
+// Decision is the outcome of evaluating a Client identity against a Ruleset
+// and, when allowed, the optional post-Ruleset DSL pipeline.
 type Decision struct {
-	Allowed      bool
-	RejectReason string
+	Allowed        bool
+	RejectReason   string
+	BandwidthLimit int64
 }
 
 func Allow() Decision { return Decision{Allowed: true} }
+
+// AllowWithBandwidth returns an allow Decision carrying a bytes-per-second
+// bandwidth limit for nginx.
+func AllowWithBandwidth(bytesPerSecond int64) Decision {
+	return Decision{Allowed: true, BandwidthLimit: bytesPerSecond}
+}
 
 func Deny(reason string) Decision { return Decision{Allowed: false, RejectReason: reason} }
 
@@ -90,25 +98,37 @@ func (r *Ruleset) MaxRejectReasonBytes() int {
 	return r.maxBytes
 }
 
-func (r *Ruleset) Match(ip netip.Addr, userAgent string) Decision {
+// Evaluation classifies how a Client identity matched a Ruleset.
+type Evaluation struct {
+	Decision    Decision
+	Whitelisted bool
+}
+
+// Evaluate matches ip and userAgent against the Ruleset and reports whether
+// the Whitelist matched separately from a no-rule-match allow.
+func (r *Ruleset) Evaluate(ip netip.Addr, userAgent string) Evaluation {
 	if r == nil || !ip.IsValid() {
-		return Allow()
+		return Evaluation{Decision: Allow()}
 	}
 	ip = ip.Unmap()
 	if r.whitelist.matches(ip) {
-		return Allow()
+		return Evaluation{Decision: Allow(), Whitelisted: true}
 	}
 	ipReasons, ipMatched := r.denyIP.lookup(ip)
 	uaReasons, uaMatched := r.denyUA.lookup(userAgent)
 	switch {
 	case len(ipReasons) == 0 && len(uaReasons) == 0:
-		return Allow()
+		return Evaluation{Decision: Allow()}
 	case len(uaReasons) == 0:
-		return Deny(ipMatched)
+		return Evaluation{Decision: Deny(ipMatched)}
 	case len(ipReasons) == 0:
-		return Deny(uaMatched)
+		return Evaluation{Decision: Deny(uaMatched)}
 	default:
 		merged := MergeSortedReasons(ipReasons, uaReasons)
-		return Deny(JoinSortedReasons(merged, r.maxBytes))
+		return Evaluation{Decision: Deny(JoinSortedReasons(merged, r.maxBytes))}
 	}
+}
+
+func (r *Ruleset) Match(ip netip.Addr, userAgent string) Decision {
+	return r.Evaluate(ip, userAgent).Decision
 }

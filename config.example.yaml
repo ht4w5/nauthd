@@ -53,6 +53,41 @@ whitelist:
     - "192.168.0.0/16"
     - "2001:db8:ffff::/48"
 
+# Optional post-deny-rule policy DSL. Rules are evaluated in order only when
+# neither the Whitelist nor a deny Rule decided the request. A false filter
+# moves to the next rule; falling off the end defaults to allow. Each rule has
+# exactly one of allow, deny, or goto.
+#
+# Filters are boolean expressions over src (CIDR), uri, and agent using
+# and/or/not, parentheses, and prefix/suffix/keyword/regex string predicates.
+# The URI input comes from nginx $uri (path only, no query) via Nauthd-URI.
+# Deny reasons must satisfy the built-in Reason rules and policy.reason_regex.
+# An allow action may set bandwidth (bytes per second), which nauthd returns as
+# Nauthd-Bandwidth-Limit for nginx to apply with limit_rate.
+#
+policy:
+  reason_regex: '^[a-z0-9._-]+$'
+  rules:
+    - name: deny-admin-untrusted
+      filter: '(uri prefix "/admin/" and not agent keyword "trusted-monitor") or agent regex "^BadBot/[0-9]+$"'
+      deny:
+        reason: "policy-blocked"
+
+    - name: throttle-public-media
+      filter: 'uri prefix "/media/" and not src 10.0.0.0/8'
+      allow:
+        bandwidth: 102400
+
+    - name: route-legacy
+      filter: 'uri prefix "/legacy/"'
+      goto:
+        rule: deny-legacy-untrusted
+
+    - name: deny-legacy-untrusted
+      filter: 'uri prefix "/legacy/" and not agent keyword "trusted-monitor"'
+      deny:
+        reason: "policy-legacy-blocked"
+
 sources:
   # HTTP Source in the simple wire format. Non-200, redirects, invalid JSON,
   # oversized payloads, and malformed payload shapes fail the Refresh.

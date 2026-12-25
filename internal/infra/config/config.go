@@ -15,6 +15,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/ht4w5/nauthd/internal/domain/acl"
+	"github.com/ht4w5/nauthd/internal/domain/policy"
 	"github.com/ht4w5/nauthd/internal/identity"
 	"github.com/ht4w5/nauthd/internal/infra/listen"
 )
@@ -26,6 +27,9 @@ type Config struct {
 	Refresh   RefreshConfig   `yaml:"refresh"`
 	Whitelist WhitelistConfig `yaml:"whitelist"`
 	Sources   []SourceConfig  `yaml:"sources"`
+	Policy    PolicyConfig    `yaml:"policy"`
+
+	compiledPolicy *policy.Program
 }
 
 type AdminConfig struct {
@@ -84,6 +88,31 @@ type InlineRuleConfig struct {
 	CIDR      string `yaml:"cidr"`
 	UserAgent string `yaml:"user_agent"`
 	Reason    string `yaml:"reason"`
+}
+
+type PolicyConfig struct {
+	ReasonRegex string             `yaml:"reason_regex"`
+	Rules       []PolicyRuleConfig `yaml:"rules"`
+}
+
+type PolicyRuleConfig struct {
+	Name   string             `yaml:"name"`
+	Filter string             `yaml:"filter"`
+	Allow  *PolicyAllowConfig `yaml:"allow"`
+	Deny   *PolicyDenyConfig  `yaml:"deny"`
+	Goto   *PolicyGotoConfig  `yaml:"goto"`
+}
+
+type PolicyAllowConfig struct {
+	Bandwidth *int64 `yaml:"bandwidth"`
+}
+
+type PolicyDenyConfig struct {
+	Reason string `yaml:"reason"`
+}
+
+type PolicyGotoConfig struct {
+	Rule string `yaml:"rule"`
 }
 
 func Defaults() Config {
@@ -203,7 +232,52 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("source %q: %w", src.Name, err)
 		}
 	}
+	if err := c.validatePolicy(); err != nil {
+		return err
+	}
 	return nil
+}
+
+func (c *Config) validatePolicy() error {
+	rules := make([]policy.Rule, 0, len(c.Policy.Rules))
+	for i, raw := range c.Policy.Rules {
+		if raw.Allow != nil && raw.Allow.Bandwidth != nil && *raw.Allow.Bandwidth <= 0 {
+			return fmt.Errorf("policy.rules[%d] %q: allow.bandwidth must be positive", i, raw.Name)
+		}
+		rule := policy.Rule{
+			Name:   raw.Name,
+			Filter: raw.Filter,
+		}
+		if raw.Allow != nil {
+			var bandwidth int64
+			if raw.Allow.Bandwidth != nil {
+				bandwidth = *raw.Allow.Bandwidth
+			}
+			rule.Allow = &policy.AllowAction{Bandwidth: bandwidth}
+		}
+		if raw.Deny != nil {
+			rule.Deny = &policy.DenyAction{Reason: raw.Deny.Reason}
+		}
+		if raw.Goto != nil {
+			rule.Goto = &policy.GotoAction{Rule: raw.Goto.Rule}
+		}
+		rules = append(rules, rule)
+	}
+	program, err := policy.Compile(rules, c.Policy.ReasonRegex)
+	if err != nil {
+		return fmt.Errorf("policy: %w", err)
+	}
+	c.compiledPolicy = program
+	return nil
+}
+
+// CompiledPolicy returns the compiled inline DSL policy, or nil when the
+// policy has not been validated.
+func (c *Config) CompiledPolicy() *policy.Program {
+	if c == nil {
+		return nil
+	}
+	return c.compiledPolicy
 }
 
 // EffectiveServerSocketMode returns the configured Unix socket mode or the

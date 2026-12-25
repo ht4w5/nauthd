@@ -27,9 +27,12 @@ Adjust the upstream address in `nauthd.conf` to match nauthd's `server.listen`
   `proxy_http_version 2;` on the auth location so nginx talks h2c to nauthd.
 - Calls `location = /_nauthd_auth` internally, disables the request body
   (`proxy_pass_request_body off;` and empty `Content-Length`), and forwards the
-  Client identity explicitly:
+  request inputs explicitly:
   - `Nauthd-Real-IP $remote_addr`
   - `Nauthd-User-Agent $http_user_agent`
+  - `Nauthd-URI $nauthd_uri` (path only, no query string; captured from the
+    parent request's `$uri` with `set $nauthd_uri $uri;` before `auth_request`,
+    because inside the auth subrequest `$uri` is `/_nauthd_auth`)
 - Uses short auth timeouts (`proxy_connect_timeout 1s;`,
   `proxy_read_timeout 2s;`) and `proxy_buffer_size 8k;`, leaving headroom for the
   default 2048-byte Reject reason cap. `server.max_reject_reason_bytes` must be
@@ -43,6 +46,38 @@ Adjust the upstream address in `nauthd.conf` to match nauthd's `server.listen`
   `auth_request_set $nauthd_reject_reason $upstream_http_nauthd_reject_reason;`
   and logs it with the `nauthd` `log_format`:
   `'$remote_addr "$request" $status reason="$nauthd_reject_reason"'`.
+
+### Policy DSL and bandwidth delegation
+
+`Nauthd-URI` carries the parent request's normalized `$uri` (path only, no query
+string) to the optional inline `policy` DSL described in
+`docs/adr/0004-policy-dsl-after-deny-rules.md`. Capture it before `auth_request`
+with `set $nauthd_uri $uri;` because nginx resets `$uri` to `/_nauthd_auth`
+inside the auth subrequest; forwarding `$request_uri` directly would leak the
+query string, and forwarding `$uri` inside the subrequest would send the auth
+location path. Verified with nginx 1.30.8: plain `$uri` in the auth location
+sent `/_nauthd_auth`, while `set $nauthd_uri $uri` in the parent location
+forwarded `/foo` for a `/foo?foo=bar` request.
+The Policy runs only after the Whitelist and deny Rules did not decide the
+request; its deny response uses the same `Nauthd-Reject-Reason` header.
+
+An `allow` policy action may set `bandwidth` in bytes per second. nauthd returns
+it as `Nauthd-Bandwidth-Limit` only on allowed responses. The snippets capture it
+with `auth_request_set $nauthd_bandwidth_limit $upstream_http_nauthd_bandwidth_limit;`
+and apply `limit_rate $nauthd_limit_rate;` to the protected location. The
+`map` in `deploy/nauthd.conf` converts an absent header (`""`) to `0`, nginx's
+unlimited rate:
+
+```nginx
+map $nauthd_bandwidth_limit $nauthd_limit_rate {
+    ""      0;
+    default $nauthd_bandwidth_limit;
+}
+```
+
+Using `limit_rate` with the captured variable requires the `auth_request_set`
+in the same server/location scope and the `map` in `http{}`. Without this nginx
+wiring the header is still returned by nauthd but has no effect.
 
 ### Log format runtime finding
 

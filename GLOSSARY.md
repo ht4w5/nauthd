@@ -5,7 +5,7 @@ nauthd is an nginx `auth_request` backend that decides whether a request is allo
 ## Language
 
 **Client identity**:
-The pair of client IP and User-Agent that nginx supplies to nauthd for a request.
+The pair of client IP, URI path, and User-Agent that nginx supplies to nauthd for a request (URI path via `Nauthd-URI`, `$uri`).
 
 **Source**:
 An origin of deny rules: either an HTTP endpoint in a supported wire format or a list of inline rules in config.
@@ -28,7 +28,7 @@ The configured CIDRs that always allow a request regardless of matching deny Rul
 _Avoid_: allowlist, bypass
 
 **Decision**:
-The outcome of evaluating a Client identity against a Ruleset: allow, or deny with a Reject reason.
+The outcome of evaluating a request through the Ruleset and, when no Whitelist or deny Rule decided it, the Policy: allow (optionally with a bytes-per-second bandwidth limit delegated to nginx), or deny with a Reject reason.
 _Avoid_: verdict, result, authorization
 
 **Reject reason**:
@@ -38,3 +38,11 @@ _Avoid_: reason header, error message
 **Refresh**:
 One cycle of fetching every Source, parsing and merging its Rules into a new Ruleset, and swapping it in; it either completes fully or leaves the current Ruleset unchanged.
 _Avoid_: sync, reload, poll
+
+**Policy**:
+The optional ordered list of Policy rules configured inline under `policy`, evaluated after the Ruleset only when neither the Whitelist nor a deny Rule decided the request. Its boolean filters default to allow.
+_Avoid_: using Policy as a synonym for Ruleset
+
+**Policy rule**:
+A named entry in the Policy with a boolean filter and exactly one action: `allow` (optionally with a bandwidth limit in bytes per second), `deny` (with a Reason), or `goto` (to another Policy rule).
+_Avoid_: rule (unqualified); reserve Rule for deny Rules

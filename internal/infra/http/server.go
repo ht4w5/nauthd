@@ -4,6 +4,7 @@ package http
 import (
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 
@@ -11,13 +12,15 @@ import (
 )
 
 const (
-	RealIPHeader       = "Nauthd-Real-IP"
-	UserAgentHeader    = "Nauthd-User-Agent"
-	RejectReasonHeader = "Nauthd-Reject-Reason"
+	RealIPHeader         = "Nauthd-Real-IP"
+	UserAgentHeader      = "Nauthd-User-Agent"
+	URIHeader            = "Nauthd-URI"
+	RejectReasonHeader   = "Nauthd-Reject-Reason"
+	BandwidthLimitHeader = "Nauthd-Bandwidth-Limit"
 )
 
 type Authorizer interface {
-	Decide(ip netip.Addr, userAgent string) acl.Decision
+	Decide(ip netip.Addr, uri, userAgent string) acl.Decision
 }
 
 type AuthOutcome string
@@ -104,8 +107,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userAgent := r.Header.Get(UserAgentHeader)
-	decision := h.authorizer.Decide(ip, userAgent)
+	uri := r.Header.Get(URIHeader)
+	decision := h.authorizer.Decide(ip, uri, userAgent)
 	if decision.Allowed {
+		if decision.BandwidthLimit > 0 {
+			w.Header().Set(BandwidthLimitHeader, strconv.FormatInt(decision.BandwidthLimit, 10))
+		}
 		w.WriteHeader(http.StatusOK)
 		h.observe(RequestObservation{
 			Outcome:  AuthOutcomeAllow,
