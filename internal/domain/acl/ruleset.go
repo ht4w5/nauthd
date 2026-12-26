@@ -124,8 +124,7 @@ func (r *Ruleset) Evaluate(ip netip.Addr, userAgent string) RulesetMatch {
 	case len(ipReasons) == 0:
 		return RulesetMatch{Decision: Deny(uaMatched)}
 	default:
-		merged := MergeSortedReasons(ipReasons, uaReasons)
-		return RulesetMatch{Decision: Deny(JoinSortedReasons(merged, r.maxBytes))}
+		return RulesetMatch{Decision: Deny(joinMergedReasons(ipReasons, uaReasons, r.maxBytes))}
 	}
 }
 

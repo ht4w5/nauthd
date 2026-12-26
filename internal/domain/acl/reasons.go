@@ -93,6 +93,83 @@ func JoinSortedReasons(reasons []string, maxBytes int) string {
 	return b.String()
 }
 
+// joinMergedReasons joins the sorted, deduplicated union of two sorted,
+// unique reason slices within maxBytes without allocating an intermediate
+// merged slice. The first non-empty reason is always included whole, even when
+// it exceeds maxBytes.
+func joinMergedReasons(a, b []string, maxBytes int) string {
+	if len(a) == 0 && len(b) == 0 {
+		return ""
+	}
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxRejectReasonBytes
+	}
+	total := 0
+	maxLen := 0
+	for _, reasons := range [2][]string{a, b} {
+		for _, reason := range reasons {
+			if len(reason) == 0 {
+				continue
+			}
+			total += len(reason) + 1
+			if len(reason) > maxLen {
+				maxLen = len(reason)
+			}
+		}
+	}
+	if total == 0 {
+		return ""
+	}
+	capHint := total
+	if capHint > maxBytes {
+		capHint = maxBytes
+	}
+	if capHint < maxLen {
+		capHint = maxLen
+	}
+
+	var builder strings.Builder
+	builder.Grow(capHint)
+	i, j := 0, 0
+	var last string
+	haveLast := false
+	for i < len(a) || j < len(b) {
+		var reason string
+		switch {
+		case j >= len(b) || (i < len(a) && a[i] < b[j]):
+			reason = a[i]
+			i++
+		case i >= len(a) || b[j] < a[i]:
+			reason = b[j]
+			j++
+		default:
+			reason = a[i]
+			i++
+			j++
+		}
+		if reason == "" {
+			continue
+		}
+		if haveLast && reason == last {
+			continue
+		}
+		last = reason
+		haveLast = true
+		sepLen := 0
+		if builder.Len() > 0 {
+			sepLen = 1
+		}
+		if builder.Len() > 0 && builder.Len()+sepLen+len(reason) > maxBytes {
+			break
+		}
+		if sepLen == 1 {
+			builder.WriteByte(':')
+		}
+		builder.WriteString(reason)
+	}
+	return builder.String()
+}
+
 // MergeSortedReasons returns the sorted, deduplicated union of two sorted,
 // unique reason slices without mutating either input.
 func MergeSortedReasons(a, b []string) []string {

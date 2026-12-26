@@ -19,17 +19,18 @@ func newAddrTrie[T any]() addrTrie[T] {
 	return addrTrie[T]{root4: &trieNode[T]{}, root6: &trieNode[T]{}}
 }
 
-func (t addrTrie[T]) rootAndData(addr netip.Addr) (*trieNode[T], []byte, int) {
+func (t addrTrie[T]) rootAndData(addr netip.Addr) (*trieNode[T], [16]byte, int) {
 	addr = addr.Unmap()
 	if addr.Is4() {
 		a := addr.As4()
-		return t.root4, a[:], 32
+		var data [16]byte
+		data[0], data[1], data[2], data[3] = a[0], a[1], a[2], a[3]
+		return t.root4, data, 32
 	}
-	a := addr.As16()
-	return t.root6, a[:], 128
+	return t.root6, addr.As16(), 128
 }
 
-func bitAt(data []byte, i int) uint8 {
+func bitAt(data *[16]byte, i int) uint8 {
 	return (data[i/8] >> uint(7-i%8)) & 1
 }
 
@@ -40,7 +41,7 @@ func (t addrTrie[T]) insert(prefix netip.Prefix, update func(*T)) {
 	}
 	node, data, _ := t.rootAndData(prefix.Addr())
 	for i := 0; i < prefix.Bits(); i++ {
-		b := bitAt(data, i)
+		b := bitAt(&data, i)
 		if node.child[b] == nil {
 			node.child[b] = &trieNode[T]{}
 		}
@@ -56,7 +57,7 @@ func (t addrTrie[T]) deepest(addr netip.Addr) *trieNode[T] {
 		return nil
 	}
 	for i := 0; i < totalBits; i++ {
-		next := node.child[bitAt(data, i)]
+		next := node.child[bitAt(&data, i)]
 		if next == nil {
 			break
 		}
@@ -75,7 +76,7 @@ func (t addrTrie[T]) anyNode(addr netip.Addr, pred func(T) bool) bool {
 		return true
 	}
 	for i := 0; i < totalBits; i++ {
-		next := node.child[bitAt(data, i)]
+		next := node.child[bitAt(&data, i)]
 		if next == nil {
 			return false
 		}

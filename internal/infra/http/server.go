@@ -4,6 +4,7 @@ package http
 import (
 	"net/http"
 	"net/netip"
+	"net/textproto"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +19,16 @@ const (
 	URIHeader            = "Nauthd-URI"
 	RejectReasonHeader   = "Nauthd-Reject-Reason"
 	BandwidthLimitHeader = "Nauthd-Bandwidth-Limit"
+)
+
+// Precomputed canonical net/http header map keys keep wire spellings stable
+// without re-canonicalizing header names on every request.
+var (
+	canonicalRealIPHeader         = textproto.CanonicalMIMEHeaderKey(RealIPHeader)
+	canonicalUserAgentHeader      = textproto.CanonicalMIMEHeaderKey(UserAgentHeader)
+	canonicalURIHeader            = textproto.CanonicalMIMEHeaderKey(URIHeader)
+	canonicalRejectReasonHeader   = textproto.CanonicalMIMEHeaderKey(RejectReasonHeader)
+	canonicalBandwidthLimitHeader = textproto.CanonicalMIMEHeaderKey(BandwidthLimitHeader)
 )
 
 type Authorizer interface {
@@ -74,7 +85,7 @@ func ParseRealIP(header http.Header) (netip.Addr, bool) {
 // reports a fixed diagnostic category when the Client identity header is
 // invalid.
 func ParseRealIPWithCategory(header http.Header) (netip.Addr, bool, InvalidIdentityCategory) {
-	values := header.Values(RealIPHeader)
+	values := header[canonicalRealIPHeader]
 	if len(values) > 1 {
 		return netip.Addr{}, false, InvalidIdentityMultiple
 	}
@@ -96,40 +107,60 @@ func ParseRealIPWithCategory(header http.Header) (netip.Addr, bool, InvalidIdent
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	start := time.Now()
+	timed := h != nil && h.observer != nil
+	var start time.Time
+	if timed {
+		start = time.Now()
+	}
 	ip, ok, category := ParseRealIPWithCategory(r.Header)
 	if !ok {
 		w.WriteHeader(http.StatusOK)
 		h.observe(RequestObservation{
 			Outcome:                 AuthOutcomeInvalidIdentity,
 			InvalidIdentityCategory: category,
-			Duration:                time.Since(start),
+			Duration:                h.elapsedSince(start, timed),
 		})
 		return
 	}
 	identity := client.Identity{
 		IP:        ip,
-		URI:       r.Header.Get(URIHeader),
-		UserAgent: r.Header.Get(UserAgentHeader),
+		URI:       firstHeaderValue(r.Header, canonicalURIHeader),
+		UserAgent: firstHeaderValue(r.Header, canonicalUserAgentHeader),
 	}
 	decision := h.authorizer.Decide(identity)
 	if decision.Allowed {
 		if decision.BandwidthLimit > 0 {
-			w.Header().Set(BandwidthLimitHeader, strconv.FormatInt(decision.BandwidthLimit, 10))
+			w.Header()[canonicalBandwidthLimitHeader] = []string{
+				strconv.FormatInt(decision.BandwidthLimit, 10),
+			}
 		}
 		w.WriteHeader(http.StatusOK)
 		h.observe(RequestObservation{
 			Outcome:  AuthOutcomeAllow,
-			Duration: time.Since(start),
+			Duration: h.elapsedSince(start, timed),
 		})
 		return
 	}
-	w.Header().Set(RejectReasonHeader, decision.RejectReason)
+	w.Header()[canonicalRejectReasonHeader] = []string{decision.RejectReason}
 	w.WriteHeader(http.StatusForbidden)
 	h.observe(RequestObservation{
 		Outcome:  AuthOutcomeDeny,
-		Duration: time.Since(start),
+		Duration: h.elapsedSince(start, timed),
 	})
+}
+
+func firstHeaderValue(header http.Header, canonicalKey string) string {
+	if values := header[canonicalKey]; len(values) > 0 {
+		return values[0]
+	}
+	return ""
+}
+
+func (h *Handler) elapsedSince(start time.Time, timed bool) time.Duration {
+	if !timed {
+		return 0
+	}
+	return time.Since(start)
 }
 
 func (h *Handler) observe(observation RequestObservation) {
