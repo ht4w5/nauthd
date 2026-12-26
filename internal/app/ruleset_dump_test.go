@@ -502,6 +502,9 @@ sources:
 		if res := requestAdmin(t, "GET", "http://"+adminAddr+"/ruleset"); res.status != 200 {
 			t.Fatalf("GET /ruleset status = %d, want 200", res.status)
 		}
+		if res := requestAdmin(t, "GET", "http://"+adminAddr+"/policy"); res.status != 200 {
+			t.Fatalf("GET /policy status = %d, want 200", res.status)
+		}
 		if res := requestAdmin(t, "GET", "http://"+adminAddr+"/metrics"); res.status != 200 {
 			t.Fatalf("GET /metrics status = %d, want 200", res.status)
 		}
@@ -513,7 +516,7 @@ sources:
 		t.Fatalf("read log file: %v", err)
 	}
 	logs := string(logData)
-	for _, path := range []string{"/ruleset", "/metrics"} {
+	for _, path := range []string{"/ruleset", "/policy", "/metrics"} {
 		if strings.Contains(logs, path) {
 			t.Fatalf("admin request logging noise for %s found in logs: %q", path, logs)
 		}

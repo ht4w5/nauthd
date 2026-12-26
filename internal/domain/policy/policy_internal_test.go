@@ -16,9 +16,20 @@ func TestEvaluateStepGuardFailsClosed(t *testing.T) {
 		filter: filter,
 		gotoTo: 0,
 		isGoto: true,
+		action: ActionGoto,
 	}}}
 	got := compiled.Evaluate(client.Identity{URI: "/x"})
 	if got.Allowed || got.RejectReason != "policy-evaluation-limit" {
 		t.Fatalf("Evaluate() = %+v, want fail-closed deny policy-evaluation-limit", got)
+	}
+	detailed := compiled.EvaluateDetailed(client.Identity{URI: "/x"})
+	if detailed.Decision.Allowed || detailed.Decision.RejectReason != "policy-evaluation-limit" {
+		t.Fatalf("EvaluateDetailed() Decision = %+v, want fail-closed deny policy-evaluation-limit", detailed.Decision)
+	}
+	if detailed.Outcome != OutcomeDeny {
+		t.Fatalf("EvaluateDetailed() Outcome = %q, want %q", detailed.Outcome, OutcomeDeny)
+	}
+	if len(detailed.Matches) == 0 || detailed.Matches[0].Rule != "loop" || detailed.Matches[0].Action != ActionGoto {
+		t.Fatalf("EvaluateDetailed() Matches = %+v, want loop goto matches", detailed.Matches)
 	}
 }

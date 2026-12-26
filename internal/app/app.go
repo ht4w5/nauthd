@@ -93,7 +93,7 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) int {
 		if err != nil {
 			logger.Error().Err(err).Str("listen", cfg.Admin.Listen).Msg("admin listen failed")
 		} else {
-			adminSrv := &stdhttp.Server{Handler: admin.NewHandler(metricsRegistry, rulesetStore)}
+			adminSrv := &stdhttp.Server{Handler: admin.NewHandler(metricsRegistry, rulesetStore, cfg.CompiledPolicy())}
 			adminCtx, adminCancel = context.WithCancel(ctx)
 			adminDone = make(chan struct{})
 			go func() {
@@ -107,7 +107,8 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) int {
 		Dur("refresh_interval", cfg.Refresh.Interval).
 		Int("sources", len(cfg.Sources)).
 		Int("whitelist_entries", len(cfg.Whitelist.CIDRs)).
-		Int("max_reject_reason_bytes", cfg.Server.MaxRejectReasonBytes)
+		Int("max_reject_reason_bytes", cfg.Server.MaxRejectReasonBytes).
+		Int("policy_rules", cfg.CompiledPolicy().RuleCount())
 	if listen.IsUnix(cfg.Server.Listen) {
 		startup = startup.Str("socket_mode", fmt.Sprintf("%04o", socketMode))
 	}

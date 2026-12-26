@@ -64,6 +64,15 @@ sources:
     entries:
       - cidr: "203.0.113.0/24"
         reason: "static-cidr-block"
+policy:
+  rules:
+    - name: allow-open
+      filter: 'uri prefix "/open/"'
+      allow: {}
+    - name: deny-admin
+      filter: 'uri prefix "/admin/"'
+      deny:
+        reason: "policy-blocked"
 `, logPath, adminAddr))
 	app := startRunServer(t, cfgPath, nil)
 	app.stop(t)
@@ -102,6 +111,9 @@ sources:
 	}
 	if got, ok := start["max_reject_reason_bytes"].(float64); !ok || got != 1024 {
 		t.Errorf("max_reject_reason_bytes = %v (%T), want 1024", start["max_reject_reason_bytes"], start["max_reject_reason_bytes"])
+	}
+	if got, ok := start["policy_rules"].(float64); !ok || got != 2 {
+		t.Errorf("policy_rules = %v (%T), want 2", start["policy_rules"], start["policy_rules"])
 	}
 
 	shutdowns := findLogEvents(events, "shutting down")
@@ -142,6 +154,9 @@ sources:
 	}
 	if _, ok := starts[0]["admin.listen"]; ok {
 		t.Fatalf("admin.listen present while listener disabled: %v", starts[0])
+	}
+	if got, ok := starts[0]["policy_rules"].(float64); !ok || got != 0 {
+		t.Errorf("policy_rules = %v (%T), want 0", starts[0]["policy_rules"], starts[0]["policy_rules"])
 	}
 }
 

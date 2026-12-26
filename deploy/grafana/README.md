@@ -17,7 +17,8 @@ admin:
   listen: "127.0.0.1:9090"
 ```
 
-It serves `GET /metrics` (Prometheus text format) and `GET /ruleset`. It has
+It serves `GET /metrics` (Prometheus text format), `GET /ruleset` (the active
+Ruleset snapshot), and `GET /policy` (the compiled inline Policy DSL). It has
 no TLS or authentication — keep it on loopback or behind a firewall, and let
 Prometheus scrape it from there.
 
@@ -59,7 +60,7 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" \
 
 curl -s -H "Authorization: Bearer $TOKEN" "$GRAFANA/api/dashboards/uid/nauthd" \
   | jq '{title: .dashboard.title, panels: (.dashboard.panels | length)}'
-# expect: title="nauthd", panels=25
+# expect: title="nauthd", panels=33
 ```
 
 ### Option C — file provisioning
@@ -83,6 +84,7 @@ first load.
 |---|---|
 | Decisions | rate, deny share, invalid-identity share, p99 latency; rate by outcome, latency quantiles |
 | Ruleset & Refresh | active Rules, Whitelist entries, time since last successful Refresh, Refresh failures (1h); Refresh rate/duration quantiles/age |
+| Policy | Policy rules, filter macros, bandwidth-limited allows, evaluations rate; evaluations by outcome, rule matches, evaluation duration quantiles |
 | Sources (HTTP) | fetch attempts/errors/retries per Source; fetch duration p95, fetch age, Rules skipped in last Refresh |
 | Process | resident memory, goroutines |
 
@@ -104,6 +106,12 @@ first load.
 | `nauthd_source_fetch_duration_seconds` | histogram | `source` |
 | `nauthd_source_last_success_timestamp_seconds` | gauge | `source` |
 | `nauthd_source_rules_skipped_last_refresh` | gauge | `source` |
+| `nauthd_policy_evaluations_total` | counter | `outcome` = allow \| deny \| default_allow |
+| `nauthd_policy_evaluation_duration_seconds` | histogram | — |
+| `nauthd_policy_rule_matches_total` | counter | `rule`, `action` = allow \| deny \| goto |
+| `nauthd_policy_bandwidth_limited_total` | counter | — |
+| `nauthd_policy_rules` | gauge | — |
+| `nauthd_policy_filter_macros` | gauge | — |
 
 Plus the standard Go runtime and process metrics (`go_goroutines`,
 `process_resident_memory_bytes`, …) emitted by the VictoriaMetrics library.
@@ -112,6 +120,11 @@ Plus the standard Go runtime and process metrics (`go_goroutines`,
 
 - The **Sources** row covers HTTP Sources only — inline Sources have no fetch
   metrics, so those panels stay empty for inline-only deployments.
+- **Policy** metrics count only actual Policy evaluations. Requests skipped by
+  invalid Client identity, the Whitelist, or a deny Rule (and deployments with
+  no Policy configured) leave Policy evaluation counters at zero; subtract from
+  auth metrics to estimate how often the Policy pipeline is reached. Rule match
+  labels are bounded to configured Policy rule names and fixed actions.
 - "Time since last successful Refresh" thresholds (yellow 2 min, red 5 min)
   assume the default `refresh.interval` of 60s — adjust for your interval.
 - Until a Refresh or Source fetch first succeeds, its `last_success` gauge

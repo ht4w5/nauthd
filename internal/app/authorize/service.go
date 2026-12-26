@@ -3,6 +3,8 @@
 package authorize
 
 import (
+	"time"
+
 	"github.com/ht4w5/nauthd/internal/domain/acl"
 	"github.com/ht4w5/nauthd/internal/domain/client"
 	"github.com/ht4w5/nauthd/internal/domain/policy"
@@ -13,13 +15,32 @@ type RulesetReader interface {
 	Load() *acl.Ruleset
 }
 
-type Service struct {
-	reader RulesetReader
-	policy *policy.Compiled
+// PolicyObservation records one actual Policy evaluation.
+type PolicyObservation struct {
+	Duration   time.Duration
+	Evaluation policy.Evaluation
 }
 
-func New(reader RulesetReader, compiled *policy.Compiled) *Service {
-	return &Service{reader: reader, policy: compiled}
+// PolicyObserver receives one observation for every actual Policy evaluation.
+type PolicyObserver interface {
+	ObservePolicyEvaluation(PolicyObservation)
+}
+
+type Service struct {
+	reader   RulesetReader
+	policy   *policy.Compiled
+	observer PolicyObserver
+}
+
+func New(reader RulesetReader, compiled *policy.Compiled, observers ...PolicyObserver) *Service {
+	s := &Service{reader: reader, policy: compiled}
+	for _, observer := range observers {
+		if observer != nil {
+			s.observer = observer
+			break
+		}
+	}
+	return s
 }
 
 func (s *Service) Decide(identity client.Identity) acl.Decision {
@@ -34,8 +55,17 @@ func (s *Service) Decide(identity client.Identity) acl.Decision {
 			}
 		}
 	}
-	if s.policy == nil {
+	if s.policy == nil || s.policy.RuleCount() == 0 {
 		return acl.Allow()
 	}
-	return s.policy.Evaluate(identity)
+	start := time.Now()
+	evaluation := s.policy.EvaluateDetailed(identity)
+	duration := time.Since(start)
+	if s.observer != nil {
+		s.observer.ObservePolicyEvaluation(PolicyObservation{
+			Duration:   duration,
+			Evaluation: evaluation,
+		})
+	}
+	return evaluation.Decision
 }

@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/ht4w5/nauthd/internal/domain/acl"
+	"github.com/ht4w5/nauthd/internal/domain/policy"
 )
 
 type Metrics interface {
@@ -18,12 +19,13 @@ type RulesetReader interface {
 }
 
 type Handler struct {
-	metrics  Metrics
-	rulesets RulesetReader
+	metrics        Metrics
+	rulesets       RulesetReader
+	compiledPolicy *policy.Compiled
 }
 
-func NewHandler(metrics Metrics, rulesets RulesetReader) *Handler {
-	return &Handler{metrics: metrics, rulesets: rulesets}
+func NewHandler(metrics Metrics, rulesets RulesetReader, compiledPolicy *policy.Compiled) *Handler {
+	return &Handler{metrics: metrics, rulesets: rulesets, compiledPolicy: compiledPolicy}
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -32,6 +34,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.serveMetrics(w, r)
 	case "/ruleset":
 		h.serveRuleset(w, r)
+	case "/policy":
+		h.servePolicy(w, r)
 	default:
 		http.NotFound(w, r)
 	}
@@ -74,6 +78,68 @@ func (h *Handler) serveRuleset(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(response)
+}
+
+func (h *Handler) servePolicy(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(newPolicyResponse(h.compiledPolicy))
+}
+
+type policyResponse struct {
+	ReasonRegex  string               `json:"reason_regex"`
+	FilterMacros map[string]string    `json:"filter_macros"`
+	Rules        []policyRuleResponse `json:"rules"`
+}
+
+type policyRuleResponse struct {
+	Name   string               `json:"name"`
+	Filter string               `json:"filter"`
+	Allow  *policyAllowResponse `json:"allow,omitempty"`
+	Deny   *policyDenyResponse  `json:"deny,omitempty"`
+	Goto   *policyGotoResponse  `json:"goto,omitempty"`
+}
+
+type policyAllowResponse struct {
+	Bandwidth *int64 `json:"bandwidth,omitempty"`
+}
+
+type policyDenyResponse struct {
+	Reason string `json:"reason"`
+}
+
+type policyGotoResponse struct {
+	Rule string `json:"rule"`
+}
+
+func newPolicyResponse(compiled *policy.Compiled) policyResponse {
+	response := policyResponse{
+		ReasonRegex:  compiled.ReasonRegex(),
+		FilterMacros: compiled.FilterMacros(),
+		Rules:        make([]policyRuleResponse, 0, compiled.RuleCount()),
+	}
+	for _, rule := range compiled.Rules() {
+		dumpRule := policyRuleResponse{
+			Name:   rule.Name,
+			Filter: rule.Filter,
+		}
+		if rule.Allow != nil {
+			dumpRule.Allow = &policyAllowResponse{Bandwidth: rule.Allow.Bandwidth}
+		}
+		if rule.Deny != nil {
+			dumpRule.Deny = &policyDenyResponse{Reason: rule.Deny.Reason}
+		}
+		if rule.Goto != nil {
+			dumpRule.Goto = &policyGotoResponse{Rule: rule.Goto.Rule}
+		}
+		response.Rules = append(response.Rules, dumpRule)
+	}
+	return response
 }
 
 func newRulesetResponse(ruleset *acl.Ruleset) rulesetResponse {
