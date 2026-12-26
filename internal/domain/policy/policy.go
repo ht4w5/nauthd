@@ -35,13 +35,27 @@ type GotoAction struct {
 	Rule string
 }
 
+// Action reports which action key the Policy rule carries, or "" when none is
+// set.
+func (r Rule) Action() Action {
+	switch {
+	case r.Allow != nil:
+		return ActionAllow
+	case r.Deny != nil:
+		return ActionDeny
+	case r.Goto != nil:
+		return ActionGoto
+	default:
+		return ""
+	}
+}
+
 type compiledRule struct {
 	name   string
 	filter expr
 	allow  *AllowAction
 	deny   *DenyAction
 	gotoTo int
-	isGoto bool
 	action Action
 }
 
@@ -63,17 +77,23 @@ const (
 	ActionGoto  Action = "goto"
 )
 
-// RuleMatch records one Policy rule whose filter matched during evaluation.
-type RuleMatch struct {
-	Rule   string
+// PolicyRuleMatch records one Policy rule whose filter matched during
+// evaluation.
+type PolicyRuleMatch struct {
+	Name   string
 	Action Action
 }
 
-// Evaluation is the detailed result of evaluating a Compiled Policy.
+// PolicyRuleMatchSink receives each Policy rule whose filter matches during an
+// observed Policy evaluation.
+type PolicyRuleMatchSink interface {
+	ObservePolicyRuleMatch(PolicyRuleMatch)
+}
+
+// Evaluation is the observed result of evaluating a Compiled Policy.
 type Evaluation struct {
 	Decision acl.Decision
 	Outcome  Outcome
-	Matches  []RuleMatch
 }
 
 // Compiled is an immutable compiled Policy.
@@ -160,19 +180,17 @@ func Compile(rules []Rule, reasonRegex string, filterMacros map[string]string) (
 			return nil, fmt.Errorf("Policy rule %q filter: %w", rule.Name, err)
 		}
 		program.byName[rule.Name] = i
+		action := rule.Action()
 		compiled := compiledRule{
 			name:   rule.Name,
 			filter: filter,
+			action: action,
 		}
-		switch {
-		case rule.Allow != nil:
+		switch action {
+		case ActionAllow:
 			compiled.allow = cloneAllowAction(rule.Allow)
-			compiled.action = ActionAllow
-		case rule.Deny != nil:
+		case ActionDeny:
 			compiled.deny = &DenyAction{Reason: rule.Deny.Reason}
-			compiled.action = ActionDeny
-		case rule.Goto != nil:
-			compiled.action = ActionGoto
 		}
 		program.rules = append(program.rules, compiled)
 		program.sourceRules = append(program.sourceRules, cloneRule(rule))
@@ -190,7 +208,6 @@ func Compile(rules []Rule, reasonRegex string, filterMacros map[string]string) (
 			)
 		}
 		program.rules[i].gotoTo = target
-		program.rules[i].isGoto = true
 	}
 	if err := program.checkGotoCycles(); err != nil {
 		return nil, err
@@ -221,7 +238,7 @@ func (p *Compiled) checkGotoCycles() error {
 				return err
 			}
 		}
-		if p.rules[i].isGoto {
+		if p.rules[i].action == ActionGoto {
 			if err := visit(p.rules[i].gotoTo); err != nil {
 				return err
 			}
@@ -240,24 +257,23 @@ func (p *Compiled) checkGotoCycles() error {
 // Evaluate runs the Policy pipeline for identity and returns its Decision.
 // A nil or empty Compiled Policy allows.
 func (p *Compiled) Evaluate(identity client.Identity) acl.Decision {
-	return p.EvaluateDetailed(identity).Decision
+	return p.EvaluateObserved(identity, nil).Decision
 }
 
-// EvaluateDetailed runs the Policy pipeline and reports the final outcome plus
-// every matching Policy rule in evaluation order.
-func (p *Compiled) EvaluateDetailed(identity client.Identity) Evaluation {
+// EvaluateObserved runs the Policy pipeline and reports the final outcome,
+// notifying sink as each Policy rule matches. A nil or empty Compiled Policy
+// allows. Evaluation itself does not allocate.
+func (p *Compiled) EvaluateObserved(identity client.Identity, sink PolicyRuleMatchSink) Evaluation {
 	if p == nil || len(p.rules) == 0 {
 		return Evaluation{Decision: acl.Allow(), Outcome: OutcomeDefaultAllow}
 	}
 	maxSteps := len(p.rules) + 1
 	steps := 0
-	var matches []RuleMatch
 	for idx := 0; idx < len(p.rules); {
 		if steps >= maxSteps {
 			return Evaluation{
 				Decision: acl.Deny("policy-evaluation-limit"),
 				Outcome:  OutcomeDeny,
-				Matches:  matches,
 			}
 		}
 		steps++
@@ -266,9 +282,11 @@ func (p *Compiled) EvaluateDetailed(identity client.Identity) Evaluation {
 			idx++
 			continue
 		}
-		matches = append(matches, RuleMatch{Rule: rule.name, Action: rule.action})
-		switch {
-		case rule.allow != nil:
+		if sink != nil {
+			sink.ObservePolicyRuleMatch(PolicyRuleMatch{Name: rule.name, Action: rule.action})
+		}
+		switch rule.action {
+		case ActionAllow:
 			var bandwidth int64
 			if rule.allow.Bandwidth != nil {
 				bandwidth = *rule.allow.Bandwidth
@@ -276,15 +294,13 @@ func (p *Compiled) EvaluateDetailed(identity client.Identity) Evaluation {
 			return Evaluation{
 				Decision: acl.AllowWithBandwidth(bandwidth),
 				Outcome:  OutcomeAllow,
-				Matches:  matches,
 			}
-		case rule.deny != nil:
+		case ActionDeny:
 			return Evaluation{
 				Decision: acl.Deny(rule.deny.Reason),
 				Outcome:  OutcomeDeny,
-				Matches:  matches,
 			}
-		case rule.isGoto:
+		case ActionGoto:
 			idx = rule.gotoTo
 		default:
 			idx++
@@ -293,12 +309,12 @@ func (p *Compiled) EvaluateDetailed(identity client.Identity) Evaluation {
 	return Evaluation{
 		Decision: acl.Allow(),
 		Outcome:  OutcomeDefaultAllow,
-		Matches:  matches,
 	}
 }
 
-// Rules returns a deep copy of the configured Policy rules in evaluation order.
-func (p *Compiled) Rules() []Rule {
+// PolicyRules returns a deep copy of the configured Policy rules in evaluation
+// order.
+func (p *Compiled) PolicyRules() []Rule {
 	if p == nil {
 		return []Rule{}
 	}
@@ -325,16 +341,16 @@ func (p *Compiled) ReasonRegex() string {
 	return p.reasonRegex
 }
 
-// RuleCount returns the number of configured Policy rules.
-func (p *Compiled) RuleCount() int {
+// PolicyRuleCount returns the number of configured Policy rules.
+func (p *Compiled) PolicyRuleCount() int {
 	if p == nil {
 		return 0
 	}
 	return len(p.sourceRules)
 }
 
-// MacroCount returns the number of configured filter macros.
-func (p *Compiled) MacroCount() int {
+// FilterMacroCount returns the number of configured filter macros.
+func (p *Compiled) FilterMacroCount() int {
 	if p == nil {
 		return 0
 	}

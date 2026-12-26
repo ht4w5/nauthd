@@ -44,7 +44,11 @@ func newHandlerWithStoreAndRegistry(ctx context.Context, cfg *config.Config, log
 		return st.Load()
 	}))
 	compiledPolicy := cfg.CompiledPolicy()
-	authz := authorize.New(st, compiledPolicy, newPolicyMetricsObserver(registry, compiledPolicy))
+	var policyObserver authorize.PolicyObserver
+	if registry != nil {
+		policyObserver = registry.NewPolicyMetrics(compiledPolicy)
+	}
+	authz := authorize.New(st, compiledPolicy, policyObserver)
 	handler := infrahttp.NewHandler(authz, newAuthObserver(registry, logger))
 	refreshSvc := refresh.New(st, refresh.Config{
 		Sources:              sources,

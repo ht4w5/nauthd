@@ -84,7 +84,7 @@ first load.
 |---|---|
 | Decisions | rate, deny share, invalid-identity share, p99 latency; rate by outcome, latency quantiles |
 | Ruleset & Refresh | active Rules, Whitelist entries, time since last successful Refresh, Refresh failures (1h); Refresh rate/duration quantiles/age |
-| Policy | Policy rules, filter macros, bandwidth-limited allows, evaluations rate; evaluations by outcome, rule matches, evaluation duration quantiles |
+| Policy | Policy rules, filter macros, bandwidth-limited allows, evaluations rate; evaluations by outcome, Policy rule matches, evaluation duration quantiles |
 | Sources (HTTP) | fetch attempts/errors/retries per Source; fetch duration p95, fetch age, Rules skipped in last Refresh |
 | Process | resident memory, goroutines |
 
@@ -108,7 +108,7 @@ first load.
 | `nauthd_source_rules_skipped_last_refresh` | gauge | `source` |
 | `nauthd_policy_evaluations_total` | counter | `outcome` = allow \| deny \| default_allow |
 | `nauthd_policy_evaluation_duration_seconds` | histogram | — |
-| `nauthd_policy_rule_matches_total` | counter | `rule`, `action` = allow \| deny \| goto |
+| `nauthd_policy_rule_matches_total` | counter | `policy_rule`, `action` = allow \| deny \| goto |
 | `nauthd_policy_bandwidth_limited_total` | counter | — |
 | `nauthd_policy_rules` | gauge | — |
 | `nauthd_policy_filter_macros` | gauge | — |
@@ -123,8 +123,9 @@ Plus the standard Go runtime and process metrics (`go_goroutines`,
 - **Policy** metrics count only actual Policy evaluations. Requests skipped by
   invalid Client identity, the Whitelist, or a deny Rule (and deployments with
   no Policy configured) leave Policy evaluation counters at zero; subtract from
-  auth metrics to estimate how often the Policy pipeline is reached. Rule match
-  labels are bounded to configured Policy rule names and fixed actions.
+  auth metrics to estimate how often the Policy pipeline is reached. Policy
+  rule match labels are bounded to configured Policy rule names and fixed
+  actions.
 - "Time since last successful Refresh" thresholds (yellow 2 min, red 5 min)
   assume the default `refresh.interval` of 60s — adjust for your interval.
 - Until a Refresh or Source fetch first succeeds, its `last_success` gauge

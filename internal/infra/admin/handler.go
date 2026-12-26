@@ -121,20 +121,19 @@ func newPolicyResponse(compiled *policy.Compiled) policyResponse {
 	response := policyResponse{
 		ReasonRegex:  compiled.ReasonRegex(),
 		FilterMacros: compiled.FilterMacros(),
-		Rules:        make([]policyRuleResponse, 0, compiled.RuleCount()),
+		Rules:        make([]policyRuleResponse, 0, compiled.PolicyRuleCount()),
 	}
-	for _, rule := range compiled.Rules() {
+	for _, rule := range compiled.PolicyRules() {
 		dumpRule := policyRuleResponse{
 			Name:   rule.Name,
 			Filter: rule.Filter,
 		}
-		if rule.Allow != nil {
+		switch rule.Action() {
+		case policy.ActionAllow:
 			dumpRule.Allow = &policyAllowResponse{Bandwidth: rule.Allow.Bandwidth}
-		}
-		if rule.Deny != nil {
+		case policy.ActionDeny:
 			dumpRule.Deny = &policyDenyResponse{Reason: rule.Deny.Reason}
-		}
-		if rule.Goto != nil {
+		case policy.ActionGoto:
 			dumpRule.Goto = &policyGotoResponse{Rule: rule.Goto.Rule}
 		}
 		response.Rules = append(response.Rules, dumpRule)

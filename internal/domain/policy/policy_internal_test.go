@@ -6,6 +6,14 @@ import (
 	"github.com/ht4w5/nauthd/internal/domain/client"
 )
 
+type internalMatchSink struct {
+	matches []PolicyRuleMatch
+}
+
+func (s *internalMatchSink) ObservePolicyRuleMatch(match PolicyRuleMatch) {
+	s.matches = append(s.matches, match)
+}
+
 func TestEvaluateStepGuardFailsClosed(t *testing.T) {
 	filter, err := parseFilter(`uri prefix "/"`, nil)
 	if err != nil {
@@ -15,21 +23,21 @@ func TestEvaluateStepGuardFailsClosed(t *testing.T) {
 		name:   "loop",
 		filter: filter,
 		gotoTo: 0,
-		isGoto: true,
 		action: ActionGoto,
 	}}}
 	got := compiled.Evaluate(client.Identity{URI: "/x"})
 	if got.Allowed || got.RejectReason != "policy-evaluation-limit" {
 		t.Fatalf("Evaluate() = %+v, want fail-closed deny policy-evaluation-limit", got)
 	}
-	detailed := compiled.EvaluateDetailed(client.Identity{URI: "/x"})
-	if detailed.Decision.Allowed || detailed.Decision.RejectReason != "policy-evaluation-limit" {
-		t.Fatalf("EvaluateDetailed() Decision = %+v, want fail-closed deny policy-evaluation-limit", detailed.Decision)
+	sink := &internalMatchSink{}
+	observed := compiled.EvaluateObserved(client.Identity{URI: "/x"}, sink)
+	if observed.Decision.Allowed || observed.Decision.RejectReason != "policy-evaluation-limit" {
+		t.Fatalf("EvaluateObserved() Decision = %+v, want fail-closed deny policy-evaluation-limit", observed.Decision)
 	}
-	if detailed.Outcome != OutcomeDeny {
-		t.Fatalf("EvaluateDetailed() Outcome = %q, want %q", detailed.Outcome, OutcomeDeny)
+	if observed.Outcome != OutcomeDeny {
+		t.Fatalf("EvaluateObserved() Outcome = %q, want %q", observed.Outcome, OutcomeDeny)
 	}
-	if len(detailed.Matches) == 0 || detailed.Matches[0].Rule != "loop" || detailed.Matches[0].Action != ActionGoto {
-		t.Fatalf("EvaluateDetailed() Matches = %+v, want loop goto matches", detailed.Matches)
+	if len(sink.matches) == 0 || sink.matches[0].Name != "loop" || sink.matches[0].Action != ActionGoto {
+		t.Fatalf("ObservePolicyRuleMatch matches = %+v, want loop goto matches", sink.matches)
 	}
 }

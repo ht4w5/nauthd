@@ -15,15 +15,11 @@ type RulesetReader interface {
 	Load() *acl.Ruleset
 }
 
-// PolicyObservation records one actual Policy evaluation.
-type PolicyObservation struct {
-	Duration   time.Duration
-	Evaluation policy.Evaluation
-}
-
-// PolicyObserver receives one observation for every actual Policy evaluation.
+// PolicyObserver receives Policy rule matches during evaluation and one
+// observation for every actual Policy evaluation.
 type PolicyObserver interface {
-	ObservePolicyEvaluation(PolicyObservation)
+	policy.PolicyRuleMatchSink
+	ObservePolicyEvaluation(policy.Evaluation, time.Duration)
 }
 
 type Service struct {
@@ -32,15 +28,8 @@ type Service struct {
 	observer PolicyObserver
 }
 
-func New(reader RulesetReader, compiled *policy.Compiled, observers ...PolicyObserver) *Service {
-	s := &Service{reader: reader, policy: compiled}
-	for _, observer := range observers {
-		if observer != nil {
-			s.observer = observer
-			break
-		}
-	}
-	return s
+func New(reader RulesetReader, compiled *policy.Compiled, observer PolicyObserver) *Service {
+	return &Service{reader: reader, policy: compiled, observer: observer}
 }
 
 func (s *Service) Decide(identity client.Identity) acl.Decision {
@@ -55,17 +44,14 @@ func (s *Service) Decide(identity client.Identity) acl.Decision {
 			}
 		}
 	}
-	if s.policy == nil || s.policy.RuleCount() == 0 {
+	if s.policy == nil || s.policy.PolicyRuleCount() == 0 {
 		return acl.Allow()
 	}
-	start := time.Now()
-	evaluation := s.policy.EvaluateDetailed(identity)
-	duration := time.Since(start)
-	if s.observer != nil {
-		s.observer.ObservePolicyEvaluation(PolicyObservation{
-			Duration:   duration,
-			Evaluation: evaluation,
-		})
+	if s.observer == nil {
+		return s.policy.Evaluate(identity)
 	}
+	start := time.Now()
+	evaluation := s.policy.EvaluateObserved(identity, s.observer)
+	s.observer.ObservePolicyEvaluation(evaluation, time.Since(start))
 	return evaluation.Decision
 }

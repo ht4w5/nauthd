@@ -139,21 +139,21 @@ func TestPolicyMetricsReportEvaluationsMatchesDurationAndSize(t *testing.T) {
 
 	_, before := scrapeMetrics(t, adminAddr)
 	assertPrometheusSamples(t, before, map[string]float64{
-		`nauthd_policy_evaluations_total{outcome="allow"}`:                        0,
-		`nauthd_policy_evaluations_total{outcome="deny"}`:                         0,
-		`nauthd_policy_evaluations_total{outcome="default_allow"}`:                0,
-		"nauthd_policy_evaluation_duration_seconds_count":                         0,
-		"nauthd_policy_evaluation_duration_seconds_sum":                           0,
-		"nauthd_policy_bandwidth_limited_total":                                   0,
-		"nauthd_policy_rules":                                                     7,
-		"nauthd_policy_filter_macros":                                             1,
-		`nauthd_policy_rule_matches_total{rule="deny-admin",action="deny"}`:       0,
-		`nauthd_policy_rule_matches_total{rule="deny-bad-agent",action="deny"}`:   0,
-		`nauthd_policy_rule_matches_total{rule="throttle-media",action="allow"}`:  0,
-		`nauthd_policy_rule_matches_total{rule="allow-unlimited",action="allow"}`: 0,
-		`nauthd_policy_rule_matches_total{rule="route-legacy",action="goto"}`:     0,
-		`nauthd_policy_rule_matches_total{rule="legacy-deny",action="deny"}`:      0,
-		`nauthd_policy_rule_matches_total{rule="legacy-after",action="allow"}`:    0,
+		`nauthd_policy_evaluations_total{outcome="allow"}`:                               0,
+		`nauthd_policy_evaluations_total{outcome="deny"}`:                                0,
+		`nauthd_policy_evaluations_total{outcome="default_allow"}`:                       0,
+		"nauthd_policy_evaluation_duration_seconds_count":                                0,
+		"nauthd_policy_evaluation_duration_seconds_sum":                                  0,
+		"nauthd_policy_bandwidth_limited_total":                                          0,
+		"nauthd_policy_rules":                                                            7,
+		"nauthd_policy_filter_macros":                                                    1,
+		`nauthd_policy_rule_matches_total{policy_rule="deny-admin",action="deny"}`:       0,
+		`nauthd_policy_rule_matches_total{policy_rule="deny-bad-agent",action="deny"}`:   0,
+		`nauthd_policy_rule_matches_total{policy_rule="throttle-media",action="allow"}`:  0,
+		`nauthd_policy_rule_matches_total{policy_rule="allow-unlimited",action="allow"}`: 0,
+		`nauthd_policy_rule_matches_total{policy_rule="route-legacy",action="goto"}`:     0,
+		`nauthd_policy_rule_matches_total{policy_rule="legacy-deny",action="deny"}`:      0,
+		`nauthd_policy_rule_matches_total{policy_rule="legacy-after",action="allow"}`:    0,
 	})
 
 	// Skipped requests: missing/invalid Client identity, Whitelist, and a
@@ -206,19 +206,19 @@ func TestPolicyMetricsReportEvaluationsMatchesDurationAndSize(t *testing.T) {
 
 	afterBody, after := scrapeMetrics(t, adminAddr)
 	assertPrometheusSamples(t, after, map[string]float64{
-		`nauthd_policy_evaluations_total{outcome="allow"}`:                        3,
-		`nauthd_policy_evaluations_total{outcome="deny"}`:                         3,
-		`nauthd_policy_evaluations_total{outcome="default_allow"}`:                1,
-		"nauthd_policy_bandwidth_limited_total":                                   2,
-		"nauthd_policy_rules":                                                     7,
-		"nauthd_policy_filter_macros":                                             1,
-		`nauthd_policy_rule_matches_total{rule="deny-admin",action="deny"}`:       1,
-		`nauthd_policy_rule_matches_total{rule="deny-bad-agent",action="deny"}`:   1,
-		`nauthd_policy_rule_matches_total{rule="throttle-media",action="allow"}`:  1,
-		`nauthd_policy_rule_matches_total{rule="allow-unlimited",action="allow"}`: 1,
-		`nauthd_policy_rule_matches_total{rule="route-legacy",action="goto"}`:     2,
-		`nauthd_policy_rule_matches_total{rule="legacy-deny",action="deny"}`:      1,
-		`nauthd_policy_rule_matches_total{rule="legacy-after",action="allow"}`:    1,
+		`nauthd_policy_evaluations_total{outcome="allow"}`:                               3,
+		`nauthd_policy_evaluations_total{outcome="deny"}`:                                3,
+		`nauthd_policy_evaluations_total{outcome="default_allow"}`:                       1,
+		"nauthd_policy_bandwidth_limited_total":                                          2,
+		"nauthd_policy_rules":                                                            7,
+		"nauthd_policy_filter_macros":                                                    1,
+		`nauthd_policy_rule_matches_total{policy_rule="deny-admin",action="deny"}`:       1,
+		`nauthd_policy_rule_matches_total{policy_rule="deny-bad-agent",action="deny"}`:   1,
+		`nauthd_policy_rule_matches_total{policy_rule="throttle-media",action="allow"}`:  1,
+		`nauthd_policy_rule_matches_total{policy_rule="allow-unlimited",action="allow"}`: 1,
+		`nauthd_policy_rule_matches_total{policy_rule="route-legacy",action="goto"}`:     2,
+		`nauthd_policy_rule_matches_total{policy_rule="legacy-deny",action="deny"}`:      1,
+		`nauthd_policy_rule_matches_total{policy_rule="legacy-after",action="allow"}`:    1,
 		// Auth counters include skipped decisions; Policy counters do not.
 		`nauthd_auth_requests_total{outcome="allow"}`:            5,
 		`nauthd_auth_requests_total{outcome="deny"}`:             4,
@@ -367,12 +367,12 @@ func TestPolicyMetricsConcurrentAuthAndScrapes(t *testing.T) {
 	_, after := scrapeMetrics(t, adminAddr)
 	total := float64(workers * iterations)
 	assertPrometheusSamples(t, after, map[string]float64{
-		`nauthd_policy_evaluations_total{outcome="allow"}`:                       total / 3,
-		`nauthd_policy_evaluations_total{outcome="deny"}`:                        total / 3,
-		`nauthd_policy_evaluations_total{outcome="default_allow"}`:               total / 3,
-		"nauthd_policy_bandwidth_limited_total":                                  total / 3,
-		`nauthd_policy_rule_matches_total{rule="throttle-media",action="allow"}`: total / 3,
-		`nauthd_policy_rule_matches_total{rule="deny-admin",action="deny"}`:      total / 3,
+		`nauthd_policy_evaluations_total{outcome="allow"}`:                              total / 3,
+		`nauthd_policy_evaluations_total{outcome="deny"}`:                               total / 3,
+		`nauthd_policy_evaluations_total{outcome="default_allow"}`:                      total / 3,
+		"nauthd_policy_bandwidth_limited_total":                                         total / 3,
+		`nauthd_policy_rule_matches_total{policy_rule="throttle-media",action="allow"}`: total / 3,
+		`nauthd_policy_rule_matches_total{policy_rule="deny-admin",action="deny"}`:      total / 3,
 	})
 	assertHistogramCounts(t, after, "nauthd_policy_evaluation_duration_seconds", total)
 

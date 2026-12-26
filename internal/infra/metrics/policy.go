@@ -15,8 +15,8 @@ var policyDurationBuckets = []float64{
 	0.00005, 0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005,
 }
 
-// PolicyMetrics holds Policy evaluation counters, latency, and configured size
-// gauges.
+// PolicyMetrics holds Policy evaluation counters, latency, Policy rule match
+// counters, and configured size gauges.
 type PolicyMetrics struct {
 	allow            *vmetrics.Counter
 	deny             *vmetrics.Counter
@@ -27,7 +27,8 @@ type PolicyMetrics struct {
 }
 
 // NewPolicyMetrics registers Policy evaluation series in the private set.
-// Per-rule match series are pre-registered for each configured Policy rule.
+// Per-Policy-rule match series are pre-registered for each configured Policy
+// rule.
 func (r *Registry) NewPolicyMetrics(compiled *policy.Compiled) *PolicyMetrics {
 	m := &PolicyMetrics{
 		allow:            r.set.NewCounter(`nauthd_policy_evaluations_total{outcome="allow"}`),
@@ -35,22 +36,22 @@ func (r *Registry) NewPolicyMetrics(compiled *policy.Compiled) *PolicyMetrics {
 		defaultAllow:     r.set.NewCounter(`nauthd_policy_evaluations_total{outcome="default_allow"}`),
 		duration:         r.set.NewPrometheusHistogramExt("nauthd_policy_evaluation_duration_seconds", policyDurationBuckets),
 		bandwidthLimited: r.set.NewCounter("nauthd_policy_bandwidth_limited_total"),
-		ruleMatches:      make(map[string]*vmetrics.Counter, compiled.RuleCount()),
+		ruleMatches:      make(map[string]*vmetrics.Counter, compiled.PolicyRuleCount()),
 	}
-	for _, rule := range compiled.Rules() {
-		action := policyRuleAction(rule)
+	for _, rule := range compiled.PolicyRules() {
+		action := rule.Action()
 		if action == "" {
 			continue
 		}
 		tag := fmt.Sprintf(
-			`{rule="%s",action="%s"}`,
+			`{policy_rule="%s",action="%s"}`,
 			escapeLabelValue(rule.Name),
 			action,
 		)
 		m.ruleMatches[rule.Name] = r.set.NewCounter("nauthd_policy_rule_matches_total" + tag)
 	}
-	ruleCount := compiled.RuleCount()
-	macroCount := compiled.MacroCount()
+	ruleCount := compiled.PolicyRuleCount()
+	macroCount := compiled.FilterMacroCount()
 	r.set.NewGauge("nauthd_policy_rules", func() float64 {
 		return float64(ruleCount)
 	})
@@ -60,16 +61,13 @@ func (r *Registry) NewPolicyMetrics(compiled *policy.Compiled) *PolicyMetrics {
 	return m
 }
 
-func policyRuleAction(rule policy.Rule) string {
-	switch {
-	case rule.Allow != nil:
-		return string(policy.ActionAllow)
-	case rule.Deny != nil:
-		return string(policy.ActionDeny)
-	case rule.Goto != nil:
-		return string(policy.ActionGoto)
-	default:
-		return ""
+// ObservePolicyRuleMatch records one matched Policy rule during evaluation.
+func (m *PolicyMetrics) ObservePolicyRuleMatch(match policy.PolicyRuleMatch) {
+	if m == nil {
+		return
+	}
+	if counter := m.ruleMatches[match.Name]; counter != nil {
+		counter.Inc()
 	}
 }
 
@@ -89,10 +87,5 @@ func (m *PolicyMetrics) ObservePolicyEvaluation(ev policy.Evaluation, duration t
 	m.duration.Update(duration.Seconds())
 	if ev.Decision.Allowed && ev.Decision.BandwidthLimit > 0 {
 		m.bandwidthLimited.Inc()
-	}
-	for _, match := range ev.Matches {
-		if counter := m.ruleMatches[match.Rule]; counter != nil {
-			counter.Inc()
-		}
 	}
 }

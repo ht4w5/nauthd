@@ -1111,7 +1111,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Matched configured Policy rules per second, including goto rules and goto targets.",
+      "description": "Matched configured Policy rules per second, including goto actions and goto targets.",
       "fieldConfig": {
         "defaults": {
           "unit": "reqps"
@@ -1142,8 +1142,8 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum by (rule, action) (rate(nauthd_policy_rule_matches_total{job=~\"$job\", instance=~\"$instance\"}[$__rate_interval]))",
-          "legendFormat": "{{rule}} ({{action}})",
+          "expr": "sum by (policy_rule, action) (rate(nauthd_policy_rule_matches_total{job=~\"$job\", instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{policy_rule}} ({{action}})",
           "refId": "A"
         }
       ],

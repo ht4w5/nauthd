@@ -108,7 +108,7 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) int {
 		Int("sources", len(cfg.Sources)).
 		Int("whitelist_entries", len(cfg.Whitelist.CIDRs)).
 		Int("max_reject_reason_bytes", cfg.Server.MaxRejectReasonBytes).
-		Int("policy_rules", cfg.CompiledPolicy().RuleCount())
+		Int("policy_rules", cfg.CompiledPolicy().PolicyRuleCount())
 	if listen.IsUnix(cfg.Server.Listen) {
 		startup = startup.Str("socket_mode", fmt.Sprintf("%04o", socketMode))
 	}
