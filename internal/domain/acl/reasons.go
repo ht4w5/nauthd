@@ -64,6 +64,60 @@ func (r ReasonRules) Resolve(candidate string) string {
 
 func (r ReasonRules) Fallback() string { return r.fallback }
 
+// sortedReasonMerger yields the sorted union of two sorted reason slices,
+// emitting one copy when equal reasons appear in both inputs.
+type sortedReasonMerger struct {
+	a, b []string
+	i, j int
+}
+
+func (m *sortedReasonMerger) next() (string, bool) {
+	if m.i >= len(m.a) {
+		if m.j >= len(m.b) {
+			return "", false
+		}
+		reason := m.b[m.j]
+		m.j++
+		return reason, true
+	}
+	if m.j >= len(m.b) {
+		reason := m.a[m.i]
+		m.i++
+		return reason, true
+	}
+	a, b := m.a[m.i], m.b[m.j]
+	switch {
+	case a < b:
+		m.i++
+		return a, true
+	case b < a:
+		m.j++
+		return b, true
+	default:
+		m.i++
+		m.j++
+		return a, true
+	}
+}
+
+// appendSortedReason appends one non-empty reason with a colon separator,
+// stopping when adding it would exceed maxBytes. The first reason is always
+// included whole, even when it exceeds maxBytes.
+func appendSortedReason(builder *strings.Builder, maxBytes int, reason string) bool {
+	if reason == "" {
+		return true
+	}
+	n := builder.Len()
+	if n > 0 && n+1+len(reason) > maxBytes {
+		return false
+	}
+	if n > 0 {
+		builder.WriteByte(':')
+	}
+	builder.WriteString(reason)
+	return true
+}
+
 // JoinSortedReasons joins already sorted, unique reasons within maxBytes.
 // The first reason is always included whole, even when it exceeds maxBytes.
 func JoinSortedReasons(reasons []string, maxBytes int) string {
@@ -75,20 +129,9 @@ func JoinSortedReasons(reasons []string, maxBytes int) string {
 	}
 	var b strings.Builder
 	for _, reason := range reasons {
-		if reason == "" {
-			continue
-		}
-		sepLen := 0
-		if b.Len() > 0 {
-			sepLen = 1
-		}
-		if b.Len() > 0 && b.Len()+sepLen+len(reason) > maxBytes {
+		if !appendSortedReason(&b, maxBytes, reason) {
 			break
 		}
-		if sepLen == 1 {
-			b.WriteByte(':')
-		}
-		b.WriteString(reason)
 	}
 	return b.String()
 }
@@ -130,22 +173,13 @@ func joinMergedReasons(a, b []string, maxBytes int) string {
 
 	var builder strings.Builder
 	builder.Grow(capHint)
-	i, j := 0, 0
+	merger := sortedReasonMerger{a: a, b: b}
 	var last string
 	haveLast := false
-	for i < len(a) || j < len(b) {
-		var reason string
-		switch {
-		case j >= len(b) || (i < len(a) && a[i] < b[j]):
-			reason = a[i]
-			i++
-		case i >= len(a) || b[j] < a[i]:
-			reason = b[j]
-			j++
-		default:
-			reason = a[i]
-			i++
-			j++
+	for {
+		reason, ok := merger.next()
+		if !ok {
+			break
 		}
 		if reason == "" {
 			continue
@@ -155,17 +189,9 @@ func joinMergedReasons(a, b []string, maxBytes int) string {
 		}
 		last = reason
 		haveLast = true
-		sepLen := 0
-		if builder.Len() > 0 {
-			sepLen = 1
-		}
-		if builder.Len() > 0 && builder.Len()+sepLen+len(reason) > maxBytes {
+		if !appendSortedReason(&builder, maxBytes, reason) {
 			break
 		}
-		if sepLen == 1 {
-			builder.WriteByte(':')
-		}
-		builder.WriteString(reason)
 	}
 	return builder.String()
 }
@@ -180,23 +206,14 @@ func MergeSortedReasons(a, b []string) []string {
 		return append([]string(nil), a...)
 	}
 	out := make([]string, 0, len(a)+len(b))
-	i, j := 0, 0
-	for i < len(a) && j < len(b) {
-		switch {
-		case a[i] < b[j]:
-			out = append(out, a[i])
-			i++
-		case a[i] > b[j]:
-			out = append(out, b[j])
-			j++
-		default:
-			out = append(out, a[i])
-			i++
-			j++
+	merger := sortedReasonMerger{a: a, b: b}
+	for {
+		reason, ok := merger.next()
+		if !ok {
+			break
 		}
+		out = append(out, reason)
 	}
-	out = append(out, a[i:]...)
-	out = append(out, b[j:]...)
 	return out
 }
 

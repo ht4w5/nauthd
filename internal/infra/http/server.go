@@ -22,7 +22,9 @@ const (
 )
 
 // Precomputed canonical net/http header map keys keep wire spellings stable
-// without re-canonicalizing header names on every request.
+// without re-canonicalizing header names on every request. Request lookups
+// assume canonical map keys, as produced by the net/http server and
+// Header.Set/Add.
 var (
 	canonicalRealIPHeader         = textproto.CanonicalMIMEHeaderKey(RealIPHeader)
 	canonicalUserAgentHeader      = textproto.CanonicalMIMEHeaderKey(UserAgentHeader)
@@ -106,26 +108,47 @@ func ParseRealIPWithCategory(header http.Header) (netip.Addr, bool, InvalidIdent
 	return addr.Unmap(), true, ""
 }
 
-func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	timed := h != nil && h.observer != nil
-	var start time.Time
-	if timed {
-		start = time.Now()
+type requestTimer struct {
+	start time.Time
+}
+
+func (h *Handler) newRequestTimer() requestTimer {
+	if h == nil || h.observer == nil {
+		return requestTimer{}
 	}
+	return requestTimer{start: time.Now()}
+}
+
+func (t requestTimer) elapsed() time.Duration {
+	if t.start.IsZero() {
+		return 0
+	}
+	return time.Since(t.start)
+}
+
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	timer := h.newRequestTimer()
 	ip, ok, category := ParseRealIPWithCategory(r.Header)
 	if !ok {
 		w.WriteHeader(http.StatusOK)
 		h.observe(RequestObservation{
 			Outcome:                 AuthOutcomeInvalidIdentity,
 			InvalidIdentityCategory: category,
-			Duration:                h.elapsedSince(start, timed),
+			Duration:                timer.elapsed(),
 		})
 		return
 	}
+	var uri, userAgent string
+	if values := r.Header[canonicalURIHeader]; len(values) > 0 {
+		uri = values[0]
+	}
+	if values := r.Header[canonicalUserAgentHeader]; len(values) > 0 {
+		userAgent = values[0]
+	}
 	identity := client.Identity{
 		IP:        ip,
-		URI:       firstHeaderValue(r.Header, canonicalURIHeader),
-		UserAgent: firstHeaderValue(r.Header, canonicalUserAgentHeader),
+		URI:       uri,
+		UserAgent: userAgent,
 	}
 	decision := h.authorizer.Decide(identity)
 	if decision.Allowed {
@@ -137,7 +160,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		h.observe(RequestObservation{
 			Outcome:  AuthOutcomeAllow,
-			Duration: h.elapsedSince(start, timed),
+			Duration: timer.elapsed(),
 		})
 		return
 	}
@@ -145,22 +168,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusForbidden)
 	h.observe(RequestObservation{
 		Outcome:  AuthOutcomeDeny,
-		Duration: h.elapsedSince(start, timed),
+		Duration: timer.elapsed(),
 	})
-}
-
-func firstHeaderValue(header http.Header, canonicalKey string) string {
-	if values := header[canonicalKey]; len(values) > 0 {
-		return values[0]
-	}
-	return ""
-}
-
-func (h *Handler) elapsedSince(start time.Time, timed bool) time.Duration {
-	if !timed {
-		return 0
-	}
-	return time.Since(start)
 }
 
 func (h *Handler) observe(observation RequestObservation) {

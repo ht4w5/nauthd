@@ -24,7 +24,7 @@ func (t addrTrie[T]) rootAndData(addr netip.Addr) (*trieNode[T], [16]byte, int) 
 	if addr.Is4() {
 		a := addr.As4()
 		var data [16]byte
-		data[0], data[1], data[2], data[3] = a[0], a[1], a[2], a[3]
+		copy(data[:4], a[:])
 		return t.root4, data, 32
 	}
 	return t.root6, addr.As16(), 128
